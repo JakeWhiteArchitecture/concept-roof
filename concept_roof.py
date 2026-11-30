@@ -1,0 +1,1041 @@
+# lapin: name="Concept Roof", version="0.1.0", requires="scripting"
+# lapin: tool="Concept Roof", icon="layers", run="concept_roof_tool", tooltip="A layered roof with its own eaves and gable details"
+# SPDX-License-Identifier: MIT
+"""Concept Roof: a layered roof for Lapin with its own eaves and gable details.
+
+Stage 1: a gable roof on a rectangle.
+
+How to use it: draw a roof with Lapin's Roof tool (the "sketch"), select it (and, if you like, the walls under it),
+then run this tool. A wizard opens. Apply builds the layered roof, attaches the walls and removes the sketch.
+Select a Concept Roof and run the tool again to change it.
+
+The file has five parts, in this order:
+  1. Settings      what a Concept Roof remembers about itself
+  2. Geometry      the shape of every layer (plain Python: no Lapin, no window)
+  3. Lapin         reading the sketch, the roof types and the walls; building the roof
+  4. Diagrams      the plan, the build-up and the two sections
+  5. Wizard        the window
+
+Units inside the file are Lapin's own: metres and degrees. The window shows millimetres.
+"""
+
+import json
+import math
+
+import lapinbim as lapin
+
+VERSION = 1
+OWNER = "script:concept-roof"
+PSET = "ConceptRoof"
+
+DEFAULT_LAYERS = [  # bottom first, as Lapin lists a roof's layers
+    {"name": "Rafter zone", "material": "Softwood", "thickness": 0.150, "role": "structure"},
+    {"name": "Tiling zone", "material": "Clay tile", "thickness": 0.070, "role": "finish"},
+]
+ROLE_COLORS = {"structure": "#c8a46a", "insulation": "#e9d98a", "sheathing": "#b9a37c", "membrane": "#6f7a86", "finish": "#b0563d"}
+
+
+class ConceptRoofError(Exception):
+    """Something the user can put right; its message is shown as it is."""
+
+
+# ---------------------------------------------------------------------------
+# 1. Settings
+# ---------------------------------------------------------------------------
+
+def new_settings(outline, kinds, base_z, storey, pitch=35.0, eaves_overhang=0.3, gable_overhang=0.2, layers=None) -> dict:
+    """The settings of a new Concept Roof, with a sensible first answer for everything."""
+    layers = [dict(layer) for layer in (layers or DEFAULT_LAYERS)]
+    st = {
+        "version": VERSION,
+        "outline": [[float(x), float(y)] for x, y in outline],
+        "kinds": list(kinds),
+        "base_z": float(base_z),
+        "storey": storey,
+        "pitch": float(pitch),
+        "eaves_overhang": float(eaves_overhang),
+        "gable_overhang": float(gable_overhang),
+        "roof_type": None,
+        "layers": layers,
+        "rafter": 0,
+        "eaves": {"proj": [], "cut": [], "soffit": "slope", "soffit_face": 0.09},
+        "gable": {"proj": []},
+        "walls": {},  # "eave_a", "eave_b", "gable_a", "gable_b": the wall under each edge, when one was found
+        "theme": "graphite",
+    }
+    fit_layers(st)
+    return st
+
+
+def fit_layers(st: dict) -> None:
+    """Make the per-layer answers match the layers: called whenever the build-up changes."""
+    layers = st["layers"]
+    n = len(layers)
+    structure = [i for i, layer in enumerate(layers) if layer.get("role") == "structure"]
+    if not 0 <= st.get("rafter", -1) < n or (structure and st["rafter"] not in structure):
+        st["rafter"] = structure[0] if structure else max(range(n), key=lambda i: layers[i]["thickness"])
+    top = n - 1
+    old = st["eaves"], st["gable"]
+    same = len(old[0]["proj"]) == n
+    st["eaves"]["proj"] = old[0]["proj"] if same else [0.05 if i == top and i > st["rafter"] else 0.0 for i in range(n)]
+    st["eaves"]["cut"] = old[0]["cut"] if len(old[0]["cut"]) == n else ["plumb"] * n
+    st["gable"]["proj"] = old[1]["proj"] if len(old[1]["proj"]) == n else [0.05 if i == top and i > st["rafter"] else 0.0 for i in range(n)]
+
+
+def check(st: dict) -> list[str]:
+    """What is wrong with the settings, in plain words; an empty list when the roof can be built."""
+    problems = []
+    if not 5 <= st["pitch"] <= 75:
+        problems.append("The pitch must be between 5° and 75°.")
+    if not 0 <= st["eaves_overhang"] <= 2 or not 0 <= st["gable_overhang"] <= 2:
+        problems.append("An overhang must be between 0 and 2000 mm.")
+    for layer in st["layers"]:
+        if not 0.001 <= layer["thickness"] <= 1:
+            problems.append(f"{layer['name']}: its thickness must be between 1 and 1000 mm.")
+    if any(abs(p) > 1 for p in st["eaves"]["proj"] + st["gable"]["proj"]):
+        problems.append("A layer can run at most 1000 mm past or short of the overhang.")
+    try:
+        frame = frame_of(st)
+        for i in range(len(st["layers"])):
+            layer_section(st, i, frame)
+    except ConceptRoofError as e:
+        problems.append(str(e))
+    return problems
+
+
+# ---------------------------------------------------------------------------
+# 2. Geometry (plain Python)
+# ---------------------------------------------------------------------------
+
+def frame_of(st: dict) -> dict:
+    """The roof's own axes: u runs along eave A, v from eave A across to eave B. Stage 1: a rectangle, two eaves, two gables."""
+    outline, kinds = st["outline"], st["kinds"]
+    if len(outline) != 4:
+        raise ConceptRoofError("Stage 1 builds a roof on a rectangle: this outline has %d corners." % len(outline))
+    eaves = [i for i, kind in enumerate(kinds) if kind == "eave"]
+    if len(eaves) != 2 or eaves[1] - eaves[0] != 2:
+        raise ConceptRoofError("Stage 1 builds a gable roof: two opposite edges pitched (eaves) and the other two gables.")
+    e = eaves[0]
+    p = [outline[(e + i) % 4] for i in range(4)]
+    ux, uy = p[1][0] - p[0][0], p[1][1] - p[0][1]
+    vx, vy = p[3][0] - p[0][0], p[3][1] - p[0][1]
+    length, span = math.hypot(ux, uy), math.hypot(vx, vy)
+    if length < 0.5 or span < 0.5:
+        raise ConceptRoofError("The roof's outline is too small.")
+    u, v = (ux / length, uy / length), (vx / span, vy / span)
+    square = abs(u[0] * v[0] + u[1] * v[1]) < 0.01
+    closes = math.hypot(p[2][0] - (p[1][0] + vx), p[2][1] - (p[1][1] + vy)) < 0.02
+    if not (square and closes):
+        raise ConceptRoofError("Stage 1 builds a roof on a rectangle: this outline is not one.")
+    return {"origin": tuple(p[0]), "u": u, "v": v, "length": length, "span": span, "first_eave": e}
+
+
+def stack(st: dict) -> list[tuple[float, float]]:
+    """Each layer's underside above the rafter zone's underside, and its thickness, both measured plumb (metres)."""
+    cos = math.cos(math.radians(st["pitch"]))
+    plumb = [layer["thickness"] / cos for layer in st["layers"]]
+    r, n = st["rafter"], len(plumb)
+    under = [0.0] * n
+    for i in range(r + 1, n):
+        under[i] = under[i - 1] + plumb[i - 1]
+    for i in range(r - 1, -1, -1):
+        under[i] = under[i + 1] - plumb[i]
+    return list(zip(under, plumb))
+
+
+def eave_end(st: dict, i: int, wall: dict | None = None) -> list[tuple[float, float]]:
+    """A layer's end at an eave, bottom point first, as (h, z): h is measured in from the roof's outline, z up from the base level.
+
+    The overhang is measured from the outer face of the wall under the eave (from the outline when there is no wall).
+    """
+    rad = math.radians(st["pitch"])
+    tan, sin, cos = math.tan(rad), math.sin(rad), math.cos(rad)
+    under, plumb = stack(st)[i]
+    thickness = st["layers"][i]["thickness"]
+    proj = st["eaves"]["proj"][i]
+
+    def z_under(h: float) -> float:
+        return h * tan + under
+
+    if i < st["rafter"]:  # a layer under the rafter zone stops at the wall's inner face, cut plumb
+        h = (wall["inner"] if wall else 0.0) - proj
+        return [(h, z_under(h)), (h, z_under(h) + plumb)]
+    h = (wall["outer"] if wall else 0.0) - (st["eaves_overhang"] + proj)
+    if st["eaves"]["cut"][i] == "square":
+        return [(h, z_under(h)), (h - thickness * sin, z_under(h) + thickness * cos)]
+    top = (h, z_under(h) + plumb)
+    if i == st["rafter"] and st["eaves"]["soffit"] == "flat":  # the pointed foot cut off level
+        face = min(max(st["eaves"]["soffit_face"], 0.01), plumb - 0.005)
+        z_soffit = top[1] - face
+        return [((z_soffit - under) / tan, z_soffit), (h, z_soffit), top]
+    return [(h, z_under(h)), top]
+
+
+def layer_section(st: dict, i: int, frame: dict | None = None) -> list[tuple[float, float]]:
+    """A layer cut across the ridge: one outline over both slopes, as (v, z)."""
+    frame = frame or frame_of(st)
+    span = frame["span"]
+    tan = math.tan(math.radians(st["pitch"]))
+    under, plumb = stack(st)[i]
+    walls = st.get("walls", {})
+    a = eave_end(st, i, walls.get("eave_a"))
+    b = eave_end(st, i, walls.get("eave_b"))
+    ridge_under = span / 2 * tan + under
+    if max(h for h, _ in a + b) >= span / 2 - 0.01:
+        raise ConceptRoofError(f"{st['layers'][i]['name']}: it does not fit between the eaves.")
+    return a + [(span / 2, ridge_under + plumb)] + [(span - h, z) for h, z in reversed(b)] + [(span / 2, ridge_under)]
+
+
+def layer_run(st: dict, i: int, frame: dict | None = None) -> tuple[float, float]:
+    """Where a layer starts and ends along the ridge (u): past the gable walls' outer faces, or stopped at their inner ones."""
+    frame = frame or frame_of(st)
+    proj = st["gable"]["proj"][i]
+    walls = st.get("walls", {})
+    a, b = walls.get("gable_a"), walls.get("gable_b")
+    if i < st["rafter"]:
+        return (a["inner"] if a else 0.0) - proj, frame["length"] - (b["inner"] if b else 0.0) + proj
+    out = st["gable_overhang"] + proj
+    return (a["outer"] if a else 0.0) - out, frame["length"] - (b["outer"] if b else 0.0) + out
+
+
+def layer_faces(st: dict, i: int, frame: dict | None = None) -> list[dict]:
+    """A layer as a closed solid: its section pushed along the ridge, as flat faces in the model's own coordinates."""
+    frame = frame or frame_of(st)
+    section = layer_section(st, i, frame)
+    u0, u1 = layer_run(st, i, frame)
+    if u1 - u0 < 0.05:
+        raise ConceptRoofError(f"{st['layers'][i]['name']}: it does not fit between the gables.")
+    (ox, oy), (ux, uy), (vx, vy) = frame["origin"], frame["u"], frame["v"]
+
+    def point(u: float, v: float, z: float) -> list[float]:
+        return [round(ox + u * ux + v * vx, 6), round(oy + u * uy + v * vy, 6), round(st["base_z"] + z, 6)]
+
+    near = [point(u0, v, z) for v, z in section]
+    far = [point(u1, v, z) for v, z in section]
+    faces = [{"outer": near[::-1]}, {"outer": far}]
+    n = len(section)
+    for k in range(n):
+        m = (k + 1) % n
+        faces.append({"outer": [near[k], near[m], far[m], far[k]]})
+    if signed_volume(faces) < 0:  # every face must look outward: Lapin reads a solid's underside from the way its faces turn
+        faces = [{"outer": face["outer"][::-1]} for face in faces]
+    return faces
+
+
+def signed_volume(faces: list[dict]) -> float:
+    """A solid's volume from its faces: positive when they all look outward, negative when they all look inward."""
+    total = 0.0
+    for face in faces:
+        p = face["outer"]
+        for k in range(1, len(p) - 1):
+            a, b, c = p[0], p[k], p[k + 1]
+            total += (a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0]) + a[2] * (b[0] * c[1] - b[1] * c[0])) / 6
+    return total
+
+
+def polygon_area(points: list[tuple[float, float]]) -> float:
+    return abs(sum(points[k][0] * points[(k + 1) % len(points)][1] - points[(k + 1) % len(points)][0] * points[k][1]
+                   for k in range(len(points)))) / 2
+
+
+def layer_volume(st: dict, i: int) -> float:
+    """What the layer's solid should measure (m³): its section's area times its run."""
+    u0, u1 = layer_run(st, i)
+    return polygon_area(layer_section(st, i)) * (u1 - u0)
+
+
+# ---------------------------------------------------------------------------
+# 3. Lapin: reading the model, building the roof
+# ---------------------------------------------------------------------------
+
+def plain(value):
+    """A lapinbim value as ordinary Python lists and dicts."""
+    return json.loads(json.dumps(value, default=lambda o: getattr(o, "__dict__", str(o))))
+
+
+def snapshot() -> dict:
+    return plain(lapin.snapshot())
+
+
+def is_concept_roof(attrs: dict) -> bool:
+    return attrs.get("owner") == OWNER
+
+
+def stored_settings(attrs: dict) -> dict | None:
+    for p in attrs.get("params") or []:
+        if p.get("name") == "Settings" and p.get("pset") == PSET:
+            return json.loads(p["value"])
+    return None
+
+
+def roof_types(snap: dict) -> list[dict]:
+    """The project's roof types that carry layers: [{id, name, layers}]."""
+    out = []
+    for node in snap["nodes"]:
+        if node["type"] == "IfcRoofType":
+            layers = ((node.get("props") or {}).get("buildUp") or {}).get("layers") or []
+            if layers:
+                out.append({"id": node["id"], "name": node["name"], "layers": clean_layers(layers)})
+    return out
+
+
+def clean_layers(layers: list[dict]) -> list[dict]:
+    return [{"name": layer.get("name") or layer.get("material") or f"Layer {k + 1}", "material": layer.get("material") or "",
+             "thickness": float(layer["thickness"]), "role": layer.get("role") or ""} for k, layer in enumerate(layers)]
+
+
+def material_colors(snap: dict) -> dict[str, str]:
+    return {n["name"]: (n.get("props") or {}).get("color") or "" for n in snap["nodes"] if n["type"] == "IfcMaterial"}
+
+
+def layer_color(layer: dict, colors: dict[str, str]) -> str:
+    return colors.get(layer.get("material", "")) or ROLE_COLORS.get(layer.get("role", "")) or "#b8b8b8"
+
+
+def wall_skins(wall_id: str, snap: dict) -> dict | None:
+    """A wall's line and its skins across it. Each skin lies between two distances to the left of the wall's line."""
+    attrs = plain(lapin.model[wall_id].attrs)
+    if "start" not in attrs or "end" not in attrs:
+        return None
+    usage_id = next((r["relating"] for r in snap["relations"] if r["class"] == "IfcRelAssociatesMaterial" and wall_id in r["related"]), None)
+    nodes = {n["id"]: n for n in snap["nodes"]}
+    usage = nodes.get(usage_id)
+    if not usage or usage["type"] != "IfcMaterialLayerSetUsage":
+        return None
+    layers = nodes[usage["props"]["forLayerSet"]]["props"]["layers"]
+    at = float(usage["props"].get("offsetFromReferenceLine") or 0.0)
+    skins = []
+    for layer in layers:
+        name = nodes.get(layer["material"], {}).get("name") or str(layer["material"])
+        color = (nodes.get(layer["material"], {}).get("props") or {}).get("color") or "#b8b8b8"
+        skins.append({"name": name, "from": at, "to": at + layer["thickness"], "core": bool(layer.get("core")), "color": color})
+        at += layer["thickness"]
+    return {"id": wall_id, "start": attrs["start"], "end": attrs["end"], "skins": skins}
+
+
+def walls_under(st: dict, wall_ids: list[str], snap: dict) -> dict:
+    """The wall under each edge of the roof, with its skins measured in from the roof's outline (h, metres)."""
+    frame = frame_of(st)
+    (ox, oy), (ux, uy), (vx, vy), length, span = frame["origin"], frame["u"], frame["v"], frame["length"], frame["span"]
+    edges = {  # the edge's start, the direction along it, how long it is, and the direction into the roof
+        "eave_a": ((ox, oy), (ux, uy), length, (vx, vy)),
+        "eave_b": ((ox + span * vx, oy + span * vy), (ux, uy), length, (-vx, -vy)),
+        "gable_a": ((ox, oy), (vx, vy), span, (ux, uy)),
+        "gable_b": ((ox + length * ux, oy + length * uy), (vx, vy), span, (-ux, -uy)),
+    }
+    found = {}
+    walls = [w for w in (wall_skins(w, snap) for w in wall_ids) if w]
+    for key, (start, along, size, inward) in edges.items():
+        best = None
+        for wall in walls:
+            (ax, ay), (bx, by) = wall["start"], wall["end"]
+            wx, wy = bx - ax, by - ay
+            wl = math.hypot(wx, wy)
+            if wl < 0.1 or abs((wx * along[1] - wy * along[0]) / wl) > 0.02:  # not parallel to the edge
+                continue
+            h_line = (ax - start[0]) * inward[0] + (ay - start[1]) * inward[1]  # the wall's line, in from the edge
+            if abs(h_line) > 0.6:
+                continue
+            t0 = ((ax - start[0]) * along[0] + (ay - start[1]) * along[1])
+            t1 = ((bx - start[0]) * along[0] + (by - start[1]) * along[1])
+            overlap = min(max(t0, t1), size) - max(min(t0, t1), 0.0)
+            if overlap < 0.5 * size:
+                continue
+            left = (-wy / wl, wx / wl)  # the wall's skins are listed across it towards the left of its line
+            sign = left[0] * inward[0] + left[1] * inward[1]
+            skins = []
+            for skin in wall["skins"]:
+                h0, h1 = h_line + sign * skin["from"], h_line + sign * skin["to"]
+                skins.append({"name": skin["name"], "h0": round(min(h0, h1), 4), "h1": round(max(h0, h1), 4), "core": skin["core"], "color": skin["color"]})
+            entry = {"id": wall["id"], "skins": skins, "outer": min(s["h0"] for s in skins), "inner": max(s["h1"] for s in skins)}
+            if best is None or abs(h_line) < best[0]:
+                best = (abs(h_line), entry)
+        if best:
+            found[key] = best[1]
+    return found
+
+
+def sketch_settings(sketch_id: str, wall_ids: list[str] | None = None) -> dict:
+    """The settings a Lapin roof (the sketch) gives a new Concept Roof."""
+    snap = snapshot()
+    roof = lapin.model[sketch_id]
+    attrs = plain(roof.attrs)
+    preview = plain(lapin.query("architecture.roofPreview", {"id": sketch_id}))
+    if len(attrs.get("contour") or []) != 4:
+        raise ConceptRoofError("Stage 1 builds a roof on a rectangle: draw the roof with four corners.")
+    storey = next(n for n in snap["nodes"] if n["id"] == roof.storey)
+    props = storey.get("props") or {}
+    base_z = float(props.get("elevation") or 0) + float(props.get("height") or 0) + float(attrs.get("eaveOffset") or 0)
+    kinds = list(preview.get("kinds") or [])
+    if len(kinds) == 4 and kinds.count("eave") == 4:  # a hip sketch: start from the longer pair as the eaves
+        outline = attrs["contour"]
+        side = [math.hypot(outline[(k + 1) % 4][0] - outline[k][0], outline[(k + 1) % 4][1] - outline[k][1]) for k in range(4)]
+        kinds = ["eave", "gable", "eave", "gable"] if side[0] >= side[1] else ["gable", "eave", "gable", "eave"]
+    st = new_settings(attrs["contour"], kinds, base_z, roof.storey, pitch=attrs.get("pitch", 35.0),
+                      eaves_overhang=attrs.get("overhang", 0.3), gable_overhang=attrs.get("gableOverhang", 0.2),
+                      layers=clean_layers(attrs["layers"]) if attrs.get("layers") else None)
+    st["sketch"] = sketch_id
+    type_id = next((r["relating"] for r in snap["relations"] if r["class"] == "IfcRelDefinesByType" and sketch_id in r["related"]), None)
+    if type_id and any(t["id"] == type_id for t in roof_types(snap)):
+        st["roof_type"] = type_id
+        st["layers"] = next(t["layers"] for t in roof_types(snap) if t["id"] == type_id)
+        fit_layers(st)
+    find_walls(st, wall_ids, snap)
+    return st
+
+
+def find_walls(st: dict, wall_ids: list[str] | None, snap: dict | None = None) -> None:
+    """Note the wall under each edge: the ones the user selected, else every wall of the roof's storey."""
+    snap = snap or snapshot()
+    if not wall_ids:
+        contained = next((r["related"] for r in snap["relations"]
+                          if r["class"] == "IfcRelContainedInSpatialStructure" and r["relating"] == st["storey"]), [])
+        kinds = {n["id"]: n["type"] for n in snap["nodes"]}
+        wall_ids = [i for i in contained if kinds.get(i) == "IfcWall"]
+    try:
+        st["walls"] = walls_under(st, wall_ids, snap)
+    except ConceptRoofError:
+        st["walls"] = {}
+
+
+def roof_parts(st: dict, colors: dict[str, str] | None = None) -> list[dict]:
+    """The roof as Lapin takes it: one part per layer, each a closed solid of its own material."""
+    frame = frame_of(st)
+    colors = colors or {}
+    parts = []
+    for i, layer in enumerate(st["layers"]):
+        part = {"name": layer["name"], "color": layer_color(layer, colors), "faces": layer_faces(st, i, frame)}
+        if layer.get("material"):
+            part["material"] = layer["material"]
+        parts.append(part)
+    return parts
+
+
+def build(st: dict, roof_id: str | None = None) -> str:
+    """Build the roof from its settings, or rebuild `roof_id` in place. Returns the roof's id."""
+    problems = check(st)
+    if problems:
+        raise ConceptRoofError(" ".join(problems))
+    parts = roof_parts(st, material_colors(snapshot()))
+    stored = {k: v for k, v in st.items() if k != "sketch"}
+    if roof_id:
+        lapin.set_body(roof_id, {"parts": parts})
+    else:
+        made = plain(lapin.create_body("IfcRoof", {"parts": parts}, storey=st["storey"], name="Concept Roof",
+                                       owner=OWNER, attrs={"conceptRoof": str(VERSION)}, type=st.get("roof_type")))
+        if not made.get("closed"):
+            raise ConceptRoofError("Lapin did not take the roof as a closed solid: " + "; ".join(made.get("notes") or []))
+        roof_id = made["id"]
+    lapin.element.set_param(id=roof_id, name="Settings", pset=PSET, kind="text", value=json.dumps(stored))
+    if st.get("sketch"):
+        # The sketch goes first: while it stands, its walls already reach its underside, and Lapin would then take
+        # them past the new roof's underside (which is at the same height) to the next surface up.
+        lapin.element.delete(ids=[st["sketch"]])
+    wall_ids = sorted({w["id"] for w in (st.get("walls") or {}).values()})
+    if wall_ids:
+        lapin.element.attach_to(ids=wall_ids, end="top", targets=[roof_id])
+    return roof_id
+
+
+def starting_point() -> tuple[dict, str | None]:
+    """What the tool was run on: the settings to open the wizard with, and the Concept Roof to rebuild (none for a new one)."""
+    snap = snapshot()
+    kinds = {n["id"]: n for n in snap["nodes"]}
+    selected = [e.id for e in lapin.selection()]
+    roofs = [i for i in selected if kinds.get(i, {}).get("type") == "IfcRoof"]
+    walls = [i for i in selected if kinds.get(i, {}).get("type") == "IfcWall"]
+    if not roofs:  # nothing selected: the only roof in the model will do
+        roofs = [n["id"] for n in snap["nodes"] if n["type"] == "IfcRoof"]
+        if len(roofs) != 1:
+            raise ConceptRoofError("Select a roof first: one drawn with Lapin's Roof tool, or a Concept Roof to change.")
+    roof_id = roofs[0]
+    attrs = plain(lapin.model[roof_id].attrs)
+    if is_concept_roof(attrs):
+        st = stored_settings(attrs)
+        if not st:
+            raise ConceptRoofError("This Concept Roof has lost its settings and cannot be reopened.")
+        if walls:
+            find_walls(st, walls, snap)
+        return st, roof_id
+    if attrs.get("scriptOwned"):
+        raise ConceptRoofError("That roof was made by another script.")
+    return sketch_settings(roof_id, walls), None
+
+
+# ---------------------------------------------------------------------------
+# 4. Diagrams (drawn on a tkinter canvas)
+# ---------------------------------------------------------------------------
+
+THEMES = {
+    "graphite": {"bg": "#161513", "panel": "#1c1b19", "raised": "#22201d", "ink": "#e9e4da", "quiet": "#a39b8c", "rule": "#34312c",
+                 "strong": "#4a463f", "accent": "#e07a4f", "on_accent": "#1c1b19", "wash": "#3a2c24"},
+    "paper": {"bg": "#f6f3ec", "panel": "#fdfbf7", "raised": "#ffffff", "ink": "#1e2a3a", "quiet": "#6b6357", "rule": "#e2dccf",
+              "strong": "#d6cebf", "accent": "#b5532d", "on_accent": "#ffffff", "wash": "#f1e3d9"},
+}
+
+
+def blend(color: str, onto: str, share: float) -> str:
+    """A colour laid over another at a strength between 0 and 1, so material colours sit quietly on either theme."""
+    a = [int(color[k:k + 2], 16) for k in (1, 3, 5)]
+    b = [int(onto[k:k + 2], 16) for k in (1, 3, 5)]
+    return "#%02x%02x%02x" % tuple(round(x * share + y * (1 - share)) for x, y in zip(a, b))
+
+
+class Fit:
+    """Fits a drawing in metres into a canvas in pixels, keeping its proportions; y points up."""
+
+    def __init__(self, canvas, box: tuple[float, float, float, float], margin: int = 34):
+        self.canvas = canvas
+        w, h = int(canvas["width"]), int(canvas["height"])
+        x0, y0, x1, y1 = box
+        self.k = min((w - 2 * margin) / max(x1 - x0, 1e-6), (h - 2 * margin) / max(y1 - y0, 1e-6))
+        self.ox = (w - self.k * (x1 - x0)) / 2 - self.k * x0
+        self.oy = (h + self.k * (y1 - y0)) / 2 + self.k * y0
+
+    def xy(self, x: float, y: float) -> tuple[float, float]:
+        return self.ox + self.k * x, self.oy - self.k * y
+
+    def poly(self, points, **kw):
+        flat = [c for p in points for c in self.xy(*p)]
+        return self.canvas.create_polygon(*flat, **kw)
+
+    def line(self, a, b, **kw):
+        return self.canvas.create_line(*self.xy(*a), *self.xy(*b), **kw)
+
+    def text(self, at, text, **kw):
+        return self.canvas.create_text(*self.xy(*at), text=text, **kw)
+
+    def dim(self, a, b, label, theme):
+        """A dimension line between two points on one level, in the accent colour, with its label over it."""
+        (ax, ay), (bx, by) = self.xy(*a), self.xy(*b)
+        c = self.canvas
+        c.create_line(ax, ay, bx, by, fill=theme["accent"], width=2)
+        for x in (ax, bx):
+            c.create_line(x, ay - 5, x, ay + 5, fill=theme["accent"], width=2)
+        c.create_text((ax + bx) / 2, ay - 11, text=label, fill=theme["ink"], font=("TkDefaultFont", 8))
+
+
+def draw_plan(canvas, st: dict, theme: dict) -> list[tuple[int, tuple[float, float], tuple[float, float]]]:
+    """The roof in plan: an arrow and the pitch on each eave, a G on each gable. Returns the edges, for clicks."""
+    canvas.delete("all")
+    outline = st["outline"]
+    xs, ys = [p[0] for p in outline], [p[1] for p in outline]
+    pad = 0.18 * max(max(xs) - min(xs), max(ys) - min(ys))
+    fit = Fit(canvas, (min(xs) - pad, min(ys) - pad, max(xs) + pad, max(ys) + pad))
+    fit.poly(outline, fill=theme["wash"], outline=theme["strong"], width=1)
+    cx, cy = sum(xs) / 4, sum(ys) / 4
+    edges = []
+    try:
+        frame = frame_of(st)
+        mid = frame["span"] / 2
+        (ox, oy), (ux, uy), (vx, vy) = frame["origin"], frame["u"], frame["v"]
+        fit.line((ox + mid * vx, oy + mid * vy), (ox + mid * vx + frame["length"] * ux, oy + mid * vy + frame["length"] * uy),
+                 fill=theme["ink"], width=2)
+    except ConceptRoofError:
+        pass
+    for k in range(4):
+        a, b = outline[k], outline[(k + 1) % 4]
+        eave = st["kinds"][k] == "eave"
+        fit.line(a, b, fill=theme["accent"] if eave else theme["ink"], width=3)
+        mx, my = (a[0] + b[0]) / 2, (a[1] + b[1]) / 2
+        ix, iy = cx - mx, cy - my
+        size = math.hypot(ix, iy) or 1
+        ix, iy = ix / size, iy / size
+        px, py = fit.xy(mx, my)
+        if eave:
+            canvas.create_line(px + ix * 12, py - iy * 12, px + ix * 46, py - iy * 46, fill=theme["accent"], width=2, arrow="last")
+            canvas.create_text(px + ix * 62, py - iy * 62, text=f"{st['pitch']:g}°", fill=theme["ink"], font=("TkDefaultFont", 9))
+        else:
+            canvas.create_text(px + ix * 22, py - iy * 22, text="G", fill=theme["ink"], font=("TkDefaultFont", 11, "bold"))
+        edges.append((k, fit.xy(*a), fit.xy(*b)))
+    return edges
+
+
+def draw_build_up(canvas, st: dict, theme: dict, colors: dict[str, str]) -> None:
+    """A slice through the build-up, top layer first, to scale."""
+    canvas.delete("all")
+    layers = st["layers"]
+    total = sum(layer["thickness"] for layer in layers)
+    fit = Fit(canvas, (0, 0, max(total * 1.6, 0.4), total), margin=42)
+    y = total
+    for i in range(len(layers) - 1, -1, -1):
+        layer = layers[i]
+        t = layer["thickness"]
+        rafter = i == st["rafter"]
+        fit.poly([(0, y - t), (total * 0.9, y - t), (total * 0.9, y), (0, y)], fill=blend(layer_color(layer, colors), theme["panel"], 0.45),
+                 outline=theme["accent"] if rafter else theme["strong"], width=2 if rafter else 1)
+        fit.text((total * 0.95, y - t / 2), f"{layer['name']}  {t * 1000:g}", fill=theme["ink"], anchor="w", font=("TkDefaultFont", 9))
+        y -= t
+
+
+def draw_eaves(canvas, st: dict, theme: dict, colors: dict[str, str], dims: bool = True) -> None:
+    """The eaves in section: every layer with its own end, over the wall's own skins when a wall was found."""
+    canvas.delete("all")
+    tan = math.tan(math.radians(st["pitch"]))
+    wall = (st.get("walls") or {}).get("eave_a")
+    h_far = (wall["inner"] if wall else 0.0) + 0.75
+    stacks = stack(st)
+    polys = []
+    for i in range(len(st["layers"])):
+        under, plumb = stacks[i]
+        end = eave_end(st, i, wall)
+        if end[0][0] < h_far:
+            polys.append((i, end + [(h_far, h_far * tan + under + plumb), (h_far, h_far * tan + under)]))
+    points = [p for _, poly in polys for p in poly]
+    low = min(z for _, z in points) - 0.55
+    left = min(h for h, _ in points) - 0.08
+    fit = Fit(canvas, (left, low, h_far, max(z for _, z in points)))
+    for skin in (wall["skins"] if wall else []):
+        fit.poly([(skin["h0"], low), (skin["h1"], low), (skin["h1"], skin["h1"] * tan), (skin["h0"], skin["h0"] * tan)],
+                 fill=blend(skin["color"], theme["panel"], 0.35), outline=theme["strong"], width=1)
+    for i, poly in polys:
+        layer = st["layers"][i]
+        fit.poly(poly, fill=blend(layer_color(layer, colors), theme["panel"], 0.5), outline=theme["ink"] if i == st["rafter"] else theme["strong"], width=1)
+    fit.line((0, low), (0, 0), fill=theme["quiet"], dash=(4, 3))  # the roof's outline as it was drawn
+    if not dims:
+        return
+    top = len(st["layers"]) - 1
+    face = wall["outer"] if wall else 0.0
+    level = face * tan + stacks[top][0] + stacks[top][1] + 0.14  # just over the roof at the wall's face
+    edge = eave_end(st, st["rafter"], wall)[-1][0]
+    if face - edge > 0.02:
+        fit.dim((edge, level), (face, level), f"overhang {round((face - edge) * 1000)}", theme)
+    tip = eave_end(st, top, wall)[0][0]
+    if top > st["rafter"] and abs(edge - tip) > 0.005:
+        fit.dim((min(tip, edge), level + 0.2), (max(tip, edge), level + 0.2), f"{round((edge - tip) * 1000)}", theme)
+
+
+def draw_gable(canvas, st: dict, theme: dict, colors: dict[str, str], dims: bool = True) -> None:
+    """The gable in section, cut along the ridge: every layer ends in a vertical cut, over the gable wall's skins."""
+    canvas.delete("all")
+    frame = frame_of(st)
+    wall = (st.get("walls") or {}).get("gable_a")
+    far = (wall["inner"] if wall else 0.0) + 0.75
+    stacks = stack(st)
+    boxes = []
+    for i in range(len(st["layers"])):
+        under, plumb = stacks[i]
+        u0, _ = layer_run(st, i, frame)
+        if u0 < far:
+            boxes.append((i, u0, under, under + plumb))
+    low = min(b[2] for b in boxes) - 0.55
+    left = min(b[1] for b in boxes) - 0.08
+    high = max(b[3] for b in boxes)
+    fit = Fit(canvas, (left, low, far, high + (0.42 if dims else 0)))
+    for skin in (wall["skins"] if wall else []):
+        fit.poly([(skin["h0"], low), (skin["h1"], low), (skin["h1"], 0), (skin["h0"], 0)],
+                 fill=blend(skin["color"], theme["panel"], 0.35), outline=theme["strong"], width=1)
+    for i, u0, z0, z1 in boxes:
+        layer = st["layers"][i]
+        fit.poly([(u0, z0), (far, z0), (far, z1), (u0, z1)], fill=blend(layer_color(layer, colors), theme["panel"], 0.5),
+                 outline=theme["ink"] if i == st["rafter"] else theme["strong"], width=1)
+    fit.line((0, low), (0, 0), fill=theme["quiet"], dash=(4, 3))
+    if not dims:
+        return
+    top = len(st["layers"]) - 1
+    face = wall["outer"] if wall else 0.0
+    edge = layer_run(st, st["rafter"], frame)[0]
+    if face - edge > 0.02:
+        fit.dim((edge, high + 0.14), (face, high + 0.14), f"overhang {round((face - edge) * 1000)}", theme)
+    tip = layer_run(st, top, frame)[0]
+    if top > st["rafter"] and abs(edge - tip) > 0.005:
+        fit.dim((min(tip, edge), high + 0.34), (max(tip, edge), high + 0.34), f"{round((edge - tip) * 1000)}", theme)
+
+
+# ---------------------------------------------------------------------------
+# 5. Wizard (the window)
+# ---------------------------------------------------------------------------
+
+STEPS = ["Roof", "Build-up", "Eaves", "Gable", "Review"]
+
+
+class Wizard:
+    """The window: the steps down the left, the step's fields and its diagram, Back / Next / Apply at the foot."""
+
+    def __init__(self, st: dict, editing: bool, types: list[dict], colors: dict[str, str], autopilot: dict | None = None):
+        import tkinter as tk
+        from tkinter import ttk
+
+        self.tk, self.ttk = tk, ttk
+        self.st, self.types, self.colors = st, types, colors
+        self.applied = False
+        self.step = len(STEPS) - 1 if editing else 0
+        self.autopilot = autopilot
+        self.root = tk.Tk()
+        self.root.title("Concept Roof")
+        self.root.geometry("960x600+90+60")
+        self.root.minsize(900, 560)
+        self.root.protocol("WM_DELETE_WINDOW", self.cancel)
+        self.vars: list = []
+        self.render()
+        if autopilot:
+            self.root.after(700, self.autopilot_next)
+
+    # -- look -------------------------------------------------------------
+
+    @property
+    def theme(self) -> dict:
+        return THEMES.get(self.st.get("theme"), THEMES["graphite"])
+
+    def label(self, parent, text, quiet=False, caps=False, bold=False, size=9, **kw):
+        t = self.theme
+        font = ("TkFixedFont", 8) if caps else ("TkDefaultFont", size, "bold" if bold else "normal")
+        return self.tk.Label(parent, text=text.upper() if caps else text, fg=t["quiet"] if quiet or caps else t["ink"],
+                             bg=parent["bg"], font=font, **kw)
+
+    def button(self, parent, text, command, primary=False, state="normal"):
+        t = self.theme
+        return self.tk.Button(parent, text=text.upper(), command=command, state=state, relief="flat", bd=0, padx=14, pady=5,
+                              font=("TkDefaultFont", 8, "bold"), cursor="hand2",
+                              bg=t["accent"] if primary else t["raised"], fg=t["on_accent"] if primary else t["ink"],
+                              activebackground=t["accent"], activeforeground=t["on_accent"],
+                              highlightthickness=1, highlightbackground=t["strong"], disabledforeground=t["quiet"])
+
+    def entry(self, parent, value: str, on_change, width=8):
+        t = self.theme
+        var = self.tk.StringVar(value=value)
+        self.vars.append(var)
+        box = self.tk.Entry(parent, textvariable=var, width=width, justify="right", relief="flat", bg=t["raised"], fg=t["ink"],
+                            insertbackground=t["ink"], highlightthickness=1, highlightbackground=t["rule"], highlightcolor=t["accent"])
+        var.trace_add("write", lambda *_: on_change(var.get()))
+        return box
+
+    def choice(self, parent, value: str, options: list[str], on_change, width=10):
+        t = self.theme
+        var = self.tk.StringVar(value=value)
+        self.vars.append(var)
+        menu = self.tk.OptionMenu(parent, var, *options, command=lambda v: on_change(str(v)))
+        menu.config(bg=t["raised"], fg=t["ink"], activebackground=t["wash"], activeforeground=t["ink"], relief="flat",
+                    highlightthickness=1, highlightbackground=t["rule"], width=width, anchor="w", font=("TkDefaultFont", 9))
+        menu["menu"].config(bg=t["raised"], fg=t["ink"], activebackground=t["accent"], activeforeground=t["on_accent"])
+        return menu
+
+    def row(self, parent, name: str):
+        """A line of the form: its label on the left, room for its fields on the right."""
+        t = self.theme
+        line = self.tk.Frame(parent, bg=t["panel"])
+        line.pack(fill="x", pady=2)
+        self.label(line, name, quiet=True).pack(side="left")
+        return line
+
+    # -- the frame of the window -------------------------------------------
+
+    def render(self) -> None:
+        tk, t = self.tk, self.theme
+        for child in self.root.winfo_children():
+            child.destroy()
+        self.vars = []
+        self.root.configure(bg=t["bg"])
+        rail = tk.Frame(self.root, bg=t["bg"], width=170)
+        rail.pack(side="left", fill="y", padx=(14, 0), pady=14)
+        self.label(rail, "Concept Roof", caps=True).pack(anchor="w", pady=(2, 14))
+        for k, name in enumerate(STEPS):
+            on = k == self.step
+            item = tk.Label(rail, text=f"{k + 1}   {name}", anchor="w", width=16, padx=8, pady=6, cursor="hand2",
+                            font=("TkDefaultFont", 10, "bold" if on else "normal"),
+                            fg=t["accent"] if on else t["ink"], bg=t["wash"] if on else t["bg"])
+            item.pack(anchor="w", pady=1)
+            item.bind("<Button-1>", lambda _e, k=k: self.go(k))
+        tk.Frame(rail, bg=t["bg"]).pack(fill="y", expand=True)
+        self.button(rail, "Paper" if self.st.get("theme") != "paper" else "Graphite", self.switch_theme).pack(anchor="w")
+
+        main = tk.Frame(self.root, bg=t["bg"])
+        main.pack(side="left", fill="both", expand=True, padx=14, pady=14)
+        foot = tk.Frame(main, bg=t["bg"])
+        foot.pack(side="bottom", fill="x", pady=(10, 0))
+        self.message = self.label(foot, "", quiet=True)
+        self.message.pack(side="left")
+        self.apply_button = self.button(foot, "Apply", self.apply, primary=True)
+        self.apply_button.pack(side="right")
+        self.button(foot, "Next", lambda: self.go(self.step + 1), state="normal" if self.step < len(STEPS) - 1 else "disabled").pack(side="right", padx=6)
+        self.button(foot, "Back", lambda: self.go(self.step - 1), state="normal" if self.step > 0 else "disabled").pack(side="right")
+        self.button(foot, "Cancel", self.cancel).pack(side="right", padx=6)
+
+        body = tk.Frame(main, bg=t["panel"], highlightthickness=1, highlightbackground=t["rule"])
+        body.pack(fill="both", expand=True)
+        self.form = tk.Frame(body, bg=t["panel"], width=330)
+        self.form.pack(side="left", fill="y", padx=14, pady=12)
+        self.form.pack_propagate(False)
+        self.picture = tk.Frame(body, bg=t["panel"])
+        self.picture.pack(side="left", fill="both", expand=True, padx=(0, 12), pady=12)
+        self.label(self.form, STEPS[self.step], caps=True).pack(anchor="w", pady=(0, 8))
+        [self.step_roof, self.step_build_up, self.step_eaves, self.step_gable, self.step_review][self.step]()
+        self.refresh()
+
+    def canvas(self, height=470, width=400):
+        t = self.theme
+        c = self.tk.Canvas(self.picture, width=width, height=height, bg=t["panel"], highlightthickness=1, highlightbackground=t["rule"])
+        c.pack(pady=(0, 6))
+        return c
+
+    def go(self, step: int) -> None:
+        self.step = max(0, min(len(STEPS) - 1, step))
+        self.render()
+
+    def switch_theme(self) -> None:
+        self.st["theme"] = "graphite" if self.st.get("theme") == "paper" else "paper"
+        self.render()
+
+    def refresh(self) -> None:
+        """Redraw the step's diagram and say what is wrong, after any change."""
+        problems = check(self.st)
+        self.message.config(text=problems[0] if problems else "", fg=self.theme["accent"] if problems else self.theme["quiet"])
+        self.apply_button.config(state="disabled" if problems else "normal")
+        try:
+            self.redraw()
+        except (ConceptRoofError, ValueError, ZeroDivisionError):
+            pass
+
+    def number(self, text: str, scale: float = 1.0) -> float | None:
+        try:
+            return float(text.replace(",", ".")) * scale
+        except ValueError:
+            return None
+
+    def set(self, where: dict | list, key, text: str, scale: float = 0.001) -> None:
+        """Put a typed number into the settings (millimetres into metres by default) and redraw."""
+        value = self.number(text, scale)
+        if value is not None:
+            where[key] = value
+            self.refresh()
+
+    # -- the steps -----------------------------------------------------------
+
+    def step_roof(self) -> None:
+        st = self.st
+        self.label(self.form, "Read from the roof you drew. Click an edge on the plan to switch it between pitched (an eave) and gable.",
+                   quiet=True, wraplength=320, justify="left").pack(anchor="w", pady=(0, 10))
+        self.entry(self.row(self.form, "Pitch (°)"), f"{st['pitch']:g}", lambda v: self.set(st, "pitch", v, 1.0)).pack(side="right")
+        self.entry(self.row(self.form, "Eaves overhang (mm)"), f"{st['eaves_overhang'] * 1000:g}", lambda v: self.set(st, "eaves_overhang", v)).pack(side="right")
+        self.entry(self.row(self.form, "Gable overhang (mm)"), f"{st['gable_overhang'] * 1000:g}", lambda v: self.set(st, "gable_overhang", v)).pack(side="right")
+        found = st.get("walls") or {}
+        names = {"eave_a": "eave", "eave_b": "eave", "gable_a": "gable", "gable_b": "gable"}
+        count = {kind: sum(1 for key in found if names[key] == kind) for kind in ("eave", "gable")}
+        self.label(self.form, f"Walls found under the roof: {count['eave']} at the eaves, {count['gable']} at the gables. "
+                   "An overhang is measured from the outer face of the wall under it, or from the drawn outline where there is no wall.",
+                   quiet=True, wraplength=320, justify="left").pack(anchor="w", pady=(14, 0))
+        self.plan = self.canvas()
+        self.plan.bind("<Button-1>", self.click_plan)
+        self.redraw = lambda: setattr(self, "edges", draw_plan(self.plan, st, self.theme))
+
+    def click_plan(self, event) -> None:
+        """Switch the clicked edge between eave and gable; its opposite follows and the other pair takes the other kind."""
+        best = None
+        for k, (ax, ay), (bx, by) in getattr(self, "edges", []):
+            dx, dy = bx - ax, by - ay
+            t = max(0.0, min(1.0, ((event.x - ax) * dx + (event.y - ay) * dy) / (dx * dx + dy * dy or 1)))
+            d = math.hypot(event.x - (ax + t * dx), event.y - (ay + t * dy))
+            if best is None or d < best[0]:
+                best = (d, k)
+        if best and best[0] < 28:
+            k = best[1]
+            kind = "gable" if self.st["kinds"][k] == "eave" else "eave"
+            other = "eave" if kind == "gable" else "gable"
+            self.st["kinds"] = [kind if j % 2 == k % 2 else other for j in range(4)]
+            find_walls_again(self.st)
+            self.render()
+
+    def step_build_up(self) -> None:
+        st = self.st
+        sources = ["Tiles on rafters (default)"] + [t["name"] for t in self.types]
+        current = next((t["name"] for t in self.types if t["id"] == st.get("roof_type")), None)
+        if current is None and st["layers"] != DEFAULT_LAYERS:
+            sources.insert(0, "As it is now")
+            current = "As it is now"
+        self.label(self.form, "The build-up comes from a roof type of the project. Choose the layer that is the rafter zone.",
+                   quiet=True, wraplength=320, justify="left").pack(anchor="w", pady=(0, 10))
+        self.choice(self.row(self.form, "Roof type"), current or sources[0], sources, self.pick_type, width=22).pack(side="right")
+        self.label(self.form, "Layers, top first", caps=True).pack(anchor="w", pady=(14, 4))
+        rafter = self.tk.IntVar(value=st["rafter"])
+        self.vars.append(rafter)
+        t = self.theme
+        for i in range(len(st["layers"]) - 1, -1, -1):
+            layer = st["layers"][i]
+            line = self.tk.Frame(self.form, bg=t["panel"])
+            line.pack(fill="x", pady=1)
+            self.tk.Radiobutton(line, variable=rafter, value=i, command=lambda: self.pick_rafter(rafter.get()), bg=t["panel"],
+                                activebackground=t["panel"], selectcolor=t["raised"], fg=t["accent"], highlightthickness=0).pack(side="left")
+            self.tk.Frame(line, bg=layer_color(layer, self.colors), width=10, height=10).pack(side="left", padx=(0, 6))
+            self.label(line, layer["name"]).pack(side="left")
+            self.label(line, f"{layer['thickness'] * 1000:g} mm", quiet=True).pack(side="right")
+        self.label(self.form, "The marked layer is the rafter zone: the soffit acts on it, and the layers under it stop at the wall.",
+                   quiet=True, wraplength=320, justify="left").pack(anchor="w", pady=(12, 0))
+        slice_ = self.canvas()
+        self.redraw = lambda: draw_build_up(slice_, st, self.theme, self.colors)
+
+    def pick_type(self, name: str) -> None:
+        st = self.st
+        if name == "As it is now":
+            return
+        chosen = next((t for t in self.types if t["name"] == name), None)
+        st["roof_type"] = chosen["id"] if chosen else None
+        st["layers"] = [dict(layer) for layer in (chosen["layers"] if chosen else DEFAULT_LAYERS)]
+        st["rafter"] = -1
+        st["eaves"]["proj"], st["eaves"]["cut"], st["gable"]["proj"] = [], [], []
+        fit_layers(st)
+        self.render()
+
+    def pick_rafter(self, index: int) -> None:
+        self.st["rafter"] = index
+        self.refresh()
+
+    def step_eaves(self) -> None:
+        st, t = self.st, self.theme
+        self.label(self.form, "How far each layer runs past the overhang, and how its end is cut.",
+                   quiet=True, wraplength=320, justify="left").pack(anchor="w", pady=(0, 8))
+        head = self.tk.Frame(self.form, bg=t["panel"])
+        head.pack(fill="x")
+        self.label(head, "Layer", caps=True).pack(side="left")
+        self.label(head, "Cut", caps=True, width=11).pack(side="right")
+        self.label(head, "Past (mm)", caps=True, width=10).pack(side="right")
+        for i in range(len(st["layers"]) - 1, -1, -1):
+            layer = st["layers"][i]
+            line = self.tk.Frame(self.form, bg=t["panel"])
+            line.pack(fill="x", pady=2)
+            self.tk.Frame(line, bg=layer_color(layer, self.colors), width=10, height=10).pack(side="left", padx=(0, 6))
+            self.label(line, layer["name"]).pack(side="left")
+            if i >= st["rafter"]:
+                self.choice(line, st["eaves"]["cut"][i], ["plumb", "square"], lambda v, i=i: self.pick_cut(i, v), width=7).pack(side="right")
+            else:
+                self.label(line, "at the wall", quiet=True, width=12).pack(side="right")
+            self.entry(line, f"{st['eaves']['proj'][i] * 1000:g}", lambda v, i=i: self.set(st["eaves"]["proj"], i, v), width=7).pack(side="right", padx=6)
+        self.label(self.form, "Soffit", caps=True).pack(anchor="w", pady=(16, 4))
+        self.choice(self.row(self.form, "Under the rafter zone"), st["eaves"]["soffit"], ["slope", "flat"], self.pick_soffit, width=7).pack(side="right")
+        self.entry(self.row(self.form, "Plumb face left above a flat soffit (mm)"), f"{st['eaves']['soffit_face'] * 1000:g}",
+                   lambda v: self.set(st["eaves"], "soffit_face", v), width=7).pack(side="right")
+        self.label(self.form, "A flat soffit cuts the pointed foot of the rafter zone off level. It needs a plumb cut.",
+                   quiet=True, wraplength=320, justify="left").pack(anchor="w", pady=(8, 0))
+        section = self.canvas()
+        self.redraw = lambda: draw_eaves(section, st, self.theme, self.colors)
+
+    def pick_cut(self, i: int, cut: str) -> None:
+        self.st["eaves"]["cut"][i] = cut
+        self.refresh()
+
+    def pick_soffit(self, soffit: str) -> None:
+        self.st["eaves"]["soffit"] = soffit
+        self.refresh()
+
+    def step_gable(self) -> None:
+        st, t = self.st, self.theme
+        self.label(self.form, "How far each layer runs past the gable overhang. Every layer is cut vertically here.",
+                   quiet=True, wraplength=320, justify="left").pack(anchor="w", pady=(0, 8))
+        head = self.tk.Frame(self.form, bg=t["panel"])
+        head.pack(fill="x")
+        self.label(head, "Layer", caps=True).pack(side="left")
+        self.label(head, "Past (mm)", caps=True, width=10).pack(side="right")
+        for i in range(len(st["layers"]) - 1, -1, -1):
+            layer = st["layers"][i]
+            line = self.tk.Frame(self.form, bg=t["panel"])
+            line.pack(fill="x", pady=2)
+            self.tk.Frame(line, bg=layer_color(layer, self.colors), width=10, height=10).pack(side="left", padx=(0, 6))
+            self.label(line, layer["name"]).pack(side="left")
+            self.entry(line, f"{st['gable']['proj'][i] * 1000:g}", lambda v, i=i: self.set(st["gable"]["proj"], i, v), width=7).pack(side="right")
+        section = self.canvas()
+        self.redraw = lambda: draw_gable(section, st, self.theme, self.colors)
+
+    def step_review(self) -> None:
+        st = self.st
+        rafter = st["layers"][st["rafter"]]
+        lines = [
+            ("Form", "Gable roof"),
+            ("Pitch", f"{st['pitch']:g}°"),
+            ("Overhangs", f"eaves {st['eaves_overhang'] * 1000:g}, gable {st['gable_overhang'] * 1000:g} mm"),
+            ("Build-up", f"{len(st['layers'])} layers, {sum(layer['thickness'] for layer in st['layers']) * 1000:g} mm"),
+            ("Rafter zone", f"{rafter['name']}, {rafter['thickness'] * 1000:g} mm"),
+            ("Soffit", "flat" if st["eaves"]["soffit"] == "flat" else "follows the slope"),
+            ("Walls to attach", str(len({w["id"] for w in (st.get("walls") or {}).values()}))),
+        ]
+        for name, value in lines:
+            self.label(self.row(self.form, name), value).pack(side="right")
+        self.label(self.form, "Apply builds the roof as one undo step, attaches the walls and removes the roof you drew.",
+                   quiet=True, wraplength=320, justify="left").pack(anchor="w", pady=(14, 0))
+        eaves, gable = self.canvas(height=232), self.canvas(height=232)
+
+        def both() -> None:
+            draw_eaves(eaves, st, self.theme, self.colors, dims=False)
+            draw_gable(gable, st, self.theme, self.colors, dims=False)
+
+        self.redraw = both
+
+    # -- the end -------------------------------------------------------------
+
+    def apply(self) -> None:
+        if not check(self.st):
+            self.applied = True
+            self.root.destroy()
+
+    def cancel(self) -> None:
+        self.root.destroy()
+
+    def autopilot_next(self) -> None:
+        """For the tests: show every step in turn (a screenshot of each when asked), then press Apply or Cancel."""
+        pilot = self.autopilot
+        shot = pilot.get("shot")
+        if shot:
+            import subprocess
+            self.root.update()
+            subprocess.run(shot + [pilot["dir"] + f"/step-{pilot.setdefault('n', 0) + 1}-{self.st.get('theme', 'graphite')}.png"], check=False)
+        pilot["n"] = pilot.get("n", 0) + 1
+        todo = pilot.setdefault("todo", list(pilot.get("script") or [("go", k) for k in range(1, len(STEPS))]))
+        if not todo:
+            (self.apply if pilot.get("apply") else self.cancel)()
+            return
+        action, value = todo.pop(0)
+        if action == "go":
+            self.go(value)
+        elif action == "set":
+            value(self.st)
+            self.render()
+        self.root.after(500, self.autopilot_next)
+
+
+def find_walls_again(st: dict) -> None:
+    """After the eaves and gables swap, sort the same walls again."""
+    ids = sorted({w["id"] for w in (st.get("walls") or {}).values()})
+    find_walls(st, ids or None)
+
+
+def fields_only(st: dict) -> bool:
+    """Without tkinter: Lapin's own dialog, with no diagram. Returns False when the user cancels."""
+    v = lapin.ui.ask("Concept Roof", {
+        "pitch": lapin.ui.number(st["pitch"], unit="°", min=5, max=75),
+        "eaves": lapin.ui.number(st["eaves_overhang"] * 1000, unit="mm", min=0),
+        "gable": lapin.ui.number(st["gable_overhang"] * 1000, unit="mm", min=0),
+        "tiles": lapin.ui.number(st["eaves"]["proj"][-1] * 1000, unit="mm"),
+        "flat": lapin.ui.checkbox(st["eaves"]["soffit"] == "flat"),
+    }, text="This Python has no tkinter, so there is no diagram. Pitch, the two overhangs, how far the top layer runs past them, and a flat soffit.")
+    if v is None:
+        return False
+    st["pitch"], st["eaves_overhang"], st["gable_overhang"] = v["pitch"], v["eaves"] / 1000, v["gable"] / 1000
+    st["eaves"]["proj"][-1] = st["gable"]["proj"][-1] = v["tiles"] / 1000
+    st["eaves"]["soffit"] = "flat" if v["flat"] else "slope"
+    return True
+
+
+def concept_roof_tool() -> None:
+    """The tool in My tools: open the wizard on the selected roof, and build what it says."""
+    try:
+        st, roof_id = starting_point()
+        snap = snapshot()
+        try:
+            import tkinter  # noqa: F401
+        except ImportError:
+            go = fields_only(st)
+        else:
+            wizard = Wizard(st, editing=roof_id is not None, types=roof_types(snap), colors=material_colors(snap),
+                            autopilot=globals().get("CONCEPT_ROOF_AUTOPILOT"))
+            wizard.root.mainloop()
+            go = wizard.applied
+        if not go:
+            print("Concept Roof: cancelled, nothing changed.")
+            return
+        made = build(st, roof_id)
+        print(f"Concept Roof: {'rebuilt' if roof_id else 'built'} {made}.")
+    except ConceptRoofError as e:
+        # Raised again so Lapin shows the message as a notice when the Script panel is closed; nothing was changed.
+        raise SystemExit(f"Concept Roof: {e}") from None
+
+
+if __name__ == "__main__":
+    concept_roof_tool()
