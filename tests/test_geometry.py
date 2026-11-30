@@ -15,9 +15,41 @@ KINDS = ["eave", "gable", "eave", "gable"]
 
 def settings(**changes):
     st = cr.new_settings(OUTLINE, KINDS, base_z=3.0, storey="storey", pitch=35.0, eaves_overhang=0.3, gable_overhang=0.2)
+    st["plate"]["on"] = False  # most tests are about the roof alone; the Plates tests switch it on
     st.update(changes)
     cr.fit_layers(st)
     return st
+
+
+WALL = {"id": "w", "outer": -0.253, "inner": 0.065, "skins": [
+    {"name": "Brick", "h0": -0.253, "h1": -0.15, "core": False, "color": "#b5654a"},
+    {"name": "Cavity insulation", "h0": -0.15, "h1": -0.05, "core": False, "color": "#e9d98a"},
+    {"name": "Blockwork", "h0": -0.05, "h1": 0.05, "core": True, "color": "#9a9a9a"},
+    {"name": "Plaster", "h0": 0.05, "h1": 0.065, "core": False, "color": "#e8e2d6"}]}
+
+
+def walled(pitch=35.0, **changes):
+    """A roof over four cavity walls, with wall plates on."""
+    st = settings(pitch=pitch, **changes)
+    st["walls"] = {key: dict(WALL, id=key) for key in ("eave_a", "eave_b", "gable_a", "gable_b")}
+    st["plate"] = dict(cr.DEFAULT_PLATE)
+    return st
+
+
+def crosses_itself(points):
+    """Does a closed outline cross itself? (two edges that are not neighbours meeting)"""
+    def turn(a, b, c):
+        return (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+    n = len(points)
+    for i in range(n):
+        a, b = points[i], points[(i + 1) % n]
+        for j in range(i + 2, n):
+            if (j + 1) % n == i:
+                continue
+            c, d = points[j], points[(j + 1) % n]
+            if turn(a, b, c) * turn(a, b, d) < -1e-12 and turn(c, d, a) * turn(c, d, b) < -1e-12:
+                return True
+    return False
 
 
 def edges_of(faces):
@@ -175,6 +207,179 @@ class Solids(unittest.TestCase):
         self.assertEqual([p["name"] for p in parts], ["Rafter zone", "Tiling zone"])
         self.assertEqual(parts[1]["color"], "#b0563d")
         self.assertEqual(parts[0]["material"], "Softwood")
+
+
+class Plates(unittest.TestCase):
+    def test_the_plate_sits_on_the_structural_skin(self):
+        p = cr.plate_of(walled(), "eave_a")
+        self.assertEqual(p["skin"], "Blockwork")
+        self.assertAlmostEqual(p["h0"], -0.05)
+        self.assertAlmostEqual(p["h1"], 0.05)
+        self.assertAlmostEqual(p["top"] - p["bottom"], 0.05)
+
+    def test_the_notch_is_a_third_of_the_rafter_zone_square_to_the_slope(self):
+        st = walled()
+        p = cr.plate_of(st, "eave_a")
+        self.assertAlmostEqual(p["notch"], 0.05)
+        self.assertAlmostEqual(p["seat"], 0.05 / math.sin(math.radians(35)))
+        seat_start, corner, heel_foot = cr.notch_points(st, "eave_a")
+        tan = math.tan(math.radians(35))
+        self.assertAlmostEqual(seat_start[1], seat_start[0] * tan)      # the seat starts on the rafter zone's underside
+        self.assertAlmostEqual(heel_foot[1], heel_foot[0] * tan)        # and the heel ends on it
+        self.assertAlmostEqual(corner[1], p["top"])                     # the seat lies on the plate's top
+        self.assertAlmostEqual(corner[0], p["h0"])                      # the heel stands on its outer face
+        cos, sin = math.cos(math.radians(35)), math.sin(math.radians(35))
+        self.assertAlmostEqual((corner[1] - corner[0] * tan) * cos, 0.05)   # the corner is 50 mm into the rafter zone, square to it
+        self.assertAlmostEqual(sin, sin)
+
+    def test_the_notch_can_be_set_by_depth_or_by_seat(self):
+        st = walled()
+        st["plate"].update(notch="depth", notch_value=0.03)
+        self.assertAlmostEqual(cr.plate_of(st, "eave_a")["notch"], 0.03)
+        st["plate"].update(notch="seat", notch_value=0.08)
+        p = cr.plate_of(st, "eave_a")
+        self.assertAlmostEqual(p["seat"], 0.08)
+        self.assertAlmostEqual(p["notch"], 0.08 * math.sin(math.radians(35)))
+
+    def test_the_roof_stays_and_the_plate_follows_the_notch(self):
+        shallow, deep = walled(), walled()
+        shallow["plate"].update(notch="depth", notch_value=0.02)
+        deep["plate"].update(notch="depth", notch_value=0.08)
+        self.assertEqual(cr.layer_section(shallow, 1), cr.layer_section(deep, 1))          # the tiles do not move
+        self.assertGreater(cr.plate_of(deep, "eave_a")["top"], cr.plate_of(shallow, "eave_a")["top"])
+
+    def test_plates_stop_at_the_gable_walls_inner_faces(self):
+        st = walled()
+        self.assertEqual(cr.plate_run(st), (0.065, 8 - 0.065))
+        xs = [p[0] for face in cr.plate_faces(st, "eave_a") for p in face["outer"]]
+        self.assertAlmostEqual(min(xs), 0.065)
+        self.assertAlmostEqual(max(xs), 8 - 0.065)
+
+    def test_each_skin_of_an_eaves_wall_stops_clear_of_the_roof(self):
+        st = walled()
+        st["walls"]["eave_a"]["line"] = 0.0
+        plate = cr.plate_of(st, "eave_a")
+        tan = math.tan(math.radians(35))
+        brick, cavity, block, plaster = cr.skin_tops(st, "eave_a")
+        self.assertAlmostEqual(brick, -0.253 * tan - plate["bottom"], places=3)      # under the slope at its outer face
+        self.assertAlmostEqual(cavity, -0.15 * tan - plate["bottom"], places=3)
+        self.assertEqual((block, plaster), (0.0, 0.0))                                # under the plate
+        st["plate"]["on"] = False
+        brick, cavity, block, plaster = cr.skin_tops(st, "eave_a")                   # no plate: the wall tops out at its line
+        self.assertAlmostEqual(brick, -0.253 * tan, places=3)
+        self.assertAlmostEqual(plaster, 0.05 * tan, places=3)                        # an inner skin rises a little
+
+    def test_no_plate_without_a_wall_or_when_switched_off(self):
+        st = walled()
+        st["walls"].pop("eave_b")
+        self.assertIsNone(cr.plate_of(st, "eave_b"))
+        self.assertIsNone(cr.plate_faces(st, "eave_b"))
+        st["plate"]["on"] = False
+        self.assertIsNone(cr.plate_of(st, "eave_a"))
+
+    def test_the_notched_rafter_zone_is_one_closed_solid_of_the_right_size(self):
+        st = walled()
+        faces = cr.layer_faces(st, 0)
+        self.assertTrue(all(n == 2 for n in edges_of(faces).values()))
+        self.assertAlmostEqual(cr.signed_volume(faces), cr.layer_volume(st, 0), places=3)
+        plain_roof = walled()
+        plain_roof["plate"]["on"] = False
+        notch = 0.5 * 0.05 * (0.05 / math.sin(math.radians(35)) / math.cos(math.radians(35)))   # half depth times its length on the slope
+        self.assertAlmostEqual(cr.layer_volume(plain_roof, 0) - cr.layer_volume(st, 0), 2 * notch * (8 - 0.13), places=5)
+
+    def test_the_notch_stops_short_of_the_gable_ends(self):
+        st = walled()
+        faces = cr.layer_faces(st, 0)
+        corner = cr.notch_points(st, "eave_a")[1]
+        xs = sorted({p[0] for face in faces for p in face["outer"] if abs(p[1] - corner[0]) < 1e-6 and abs(p[2] - (3.0 + corner[1])) < 1e-6})
+        self.assertEqual(xs, [0.065, 7.935])
+
+    def test_at_a_low_pitch_the_usual_notch_seats_on_the_plates_own_width(self):
+        st = walled(pitch=10.0)
+        p = cr.plate_of(st, "eave_a")
+        self.assertAlmostEqual(p["seat"], 0.1)                      # not the 288 mm a full third would need
+        self.assertLess(p["notch"], 0.05)
+        self.assertEqual(cr.warnings(st), [])
+        self.assertAlmostEqual(cr.plate_of(walled(pitch=45.0), "eave_a")["notch"], 0.05)   # steeper, the full third
+
+    def test_a_seat_longer_than_the_plate_is_a_warning_not_an_error(self):
+        st = walled(pitch=10.0)
+        st["plate"].update(notch="depth", notch_value=0.05)
+        self.assertEqual(cr.check(st), [])
+        self.assertTrue(any("seat" in w for w in cr.warnings(st)))
+        self.assertEqual(cr.warnings(walled()), [])
+
+
+class Pitches(unittest.TestCase):
+    """Every pitch from 5° to 75°, with the options that change the shape, must give sound solids or say why not."""
+
+    def variants(self, pitch):
+        base = walled(pitch)
+        square = walled(pitch)
+        square["eaves"]["cut"] = ["plumb", "square"]
+        flat = walled(pitch)
+        flat["eaves"]["soffit"] = "flat"
+        tight = walled(pitch, eaves_overhang=0.0, gable_overhang=0.0)
+        wide = walled(pitch, eaves_overhang=0.9, gable_overhang=0.6)
+        lining = {"name": "Lining", "material": "Plasterboard", "thickness": 0.06, "role": "finish"}
+        lined = walled(pitch, layers=[lining] + [dict(layer) for layer in cr.DEFAULT_LAYERS])
+        lined["plate"] = dict(cr.DEFAULT_PLATE)
+        bare = settings(pitch=pitch)
+        return {"base": base, "square": square, "flat": flat, "tight": tight, "wide": wide, "lined": lined, "no walls": bare}
+
+    def test_solids_are_sound_at_every_pitch(self):
+        refused = []
+        for pitch in (5, 7.5, 10, 15, 20, 22.5, 25, 30, 35, 40, 45, 50, 55, 60, 65, 70, 75):
+            for name, st in self.variants(pitch).items():
+                with self.subTest(pitch=pitch, variant=name):
+                    problems = cr.check(st)
+                    if problems:
+                        refused.append((pitch, name, problems[0]))
+                        continue
+                    for i in range(len(st["layers"])):
+                        for notch in ("cut", "line"):
+                            self.assertFalse(crosses_itself(cr.layer_section(st, i, notch=notch)), f"layer {i} crosses itself")
+                        faces = cr.layer_faces(st, i)
+                        self.assertTrue(all(n == 2 for n in edges_of(faces).values()), f"layer {i} is not closed")
+                        self.assertGreater(cr.signed_volume(faces), 0)
+                        self.assertAlmostEqual(cr.signed_volume(faces), cr.layer_volume(st, i), places=3)
+                    for key in ("eave_a", "eave_b"):
+                        faces = cr.plate_faces(st, key)
+                        if faces:
+                            self.assertTrue(all(n == 2 for n in edges_of(faces).values()))
+                            self.assertAlmostEqual(cr.signed_volume(faces), 0.1 * 0.05 * (8 - 0.13), places=5)
+        # Only the flat soffit is ever refused, and only where its level cut would run back into the wall plate.
+        self.assertTrue(all(name == "flat" and "wall plate" in why for _, name, why in refused), refused)
+        self.assertEqual(sorted({pitch for pitch, _, _ in refused}), [5])
+
+
+class Editing(unittest.TestCase):
+    def test_layers_can_be_added_moved_and_removed_and_keep_their_answers(self):
+        st = settings()
+        st["eaves"]["cut"] = ["plumb", "square"]
+        cr.add_layer(st)
+        self.assertEqual([layer["name"] for layer in st["layers"]], ["Rafter zone", "Tiling zone", "New layer"])
+        self.assertEqual(len(st["eaves"]["proj"]), 3)
+        cr.move_layer(st, 2, up=False)                       # the new layer goes under the tiles
+        self.assertEqual([layer["name"] for layer in st["layers"]], ["Rafter zone", "New layer", "Tiling zone"])
+        self.assertEqual(st["eaves"]["cut"], ["plumb", "plumb", "square"])
+        cr.move_layer(st, 0, up=True)                        # the rafter zone moves up and is still the rafter zone
+        self.assertEqual(st["layers"][st["rafter"]]["name"], "Rafter zone")
+        cr.move_layer(st, st["rafter"], up=False)
+        cr.remove_layer(st, st["rafter"])                    # the rafter zone cannot be removed
+        self.assertEqual(len(st["layers"]), 3)
+        cr.remove_layer(st, 1)
+        self.assertEqual([layer["name"] for layer in st["layers"]], ["Rafter zone", "Tiling zone"])
+        self.assertEqual(st["eaves"]["cut"], ["plumb", "square"])
+        self.assertEqual(cr.check(st), [])
+
+    def test_the_default_build_up_has_no_batten_layer(self):
+        self.assertEqual([layer["name"] for layer in cr.DEFAULT_LAYERS], ["Rafter zone", "Tiling zone"])
+
+    def test_old_settings_gain_a_switched_off_plate(self):
+        st = settings()
+        del st["plate"], st["made"]
+        self.assertFalse(cr.upgrade(st)["plate"]["on"])
 
 
 if __name__ == "__main__":

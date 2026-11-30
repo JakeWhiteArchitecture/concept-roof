@@ -24,13 +24,20 @@ PILOT = '''
 CONCEPT_ROOF_AUTOPILOT = {
     "dir": %(dir)r, "shot": %(shot)r, "apply": True,
     "script": [
-        ("go", 1), ("go", 2),
+        ("go", 1),
+        ("set", lambda st: (add_layer(st), st["layers"][-1].update(name="Battens and felt", material="Softwood battens", thickness=0.03),
+                            move_layer(st, len(st["layers"]) - 1, False))),
+        ("set", lambda st: remove_layer(st, len(st["layers"]) - 2)),
+        ("go", 2),
         ("set", lambda st: (st["eaves"]["cut"].__setitem__(len(st["layers"]) - 1, "square"), st["eaves"].__setitem__("soffit", "flat"))),
-        ("go", 3), ("go", 4),
+        ("go", 3),
+        ("set", lambda st: st["plate"].update(notch="seat", notch_value=0.075)),
+        ("set", lambda st: st["plate"].update(notch="third")),
+        ("go", 4), ("go", 5),
         ("set", lambda st: st.__setitem__("theme", "paper")),
-        ("go", 2), ("go", 0),
+        ("go", 3), ("go", 1),
         ("set", lambda st: st.__setitem__("theme", "graphite")),
-        ("go", 4),
+        ("go", 5),
     ],
 }
 '''
@@ -67,10 +74,14 @@ def main(argv: list[str]) -> int:
     if not end.get("ok"):
         print("the run failed:", end.get("error"), "\n", end.get("traceback"))
         return 1
+    plates = [n for n in cr.snapshot()["nodes"] if n["type"] == "IfcMember"]
+    assert len(plates) == 2, plates
     roofs = [n for n in cr.snapshot()["nodes"] if n["type"] == "IfcRoof"]
     assert len(roofs) == 1 and roofs[0]["name"] == "Concept Roof", [r["name"] for r in roofs]
     st = cr.stored_settings(cr.plain(lapin.model[roofs[0]["id"]].attrs))
     assert st["eaves"]["soffit"] == "flat" and st["eaves"]["cut"][-1] == "square", st["eaves"]
+    assert [layer["name"] for layer in st["layers"]] == ["Lining", "Rafter zone", "Tiling zone"], st["layers"]   # the layer added was removed again
+    assert len(st["made"]) == 2 and st["plate"]["notch"] == "third", st["plate"]
     assert ctx["sketch"] not in {n["id"] for n in cr.snapshot()["nodes"]}
     print(f"OK: the wizard ran through {len(os.listdir(folder)) if folder else 'its'} steps and built one Concept Roof in {end.get('seconds')} s.")
     return 0

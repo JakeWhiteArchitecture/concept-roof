@@ -32,6 +32,10 @@ DEFAULT_LAYERS = [  # bottom first, as Lapin lists a roof's layers
     {"name": "Rafter zone", "material": "Softwood", "thickness": 0.150, "role": "structure"},
     {"name": "Tiling zone", "material": "Clay tile", "thickness": 0.070, "role": "finish"},
 ]
+DEFAULT_PLATE = {  # the wall plate under each eave, and the notch that seats the rafter zone on it
+    "on": True, "skin": None, "width": 0.100, "depth": 0.050, "material": "Softwood",
+    "notch": "third", "notch_value": 0.050,  # "third" of the rafter zone's depth, or a "depth" or a "seat" length in notch_value
+}
 ROLE_COLORS = {"structure": "#c8a46a", "insulation": "#e9d98a", "sheathing": "#b9a37c", "membrane": "#6f7a86", "finish": "#b0563d"}
 
 
@@ -60,10 +64,19 @@ def new_settings(outline, kinds, base_z, storey, pitch=35.0, eaves_overhang=0.3,
         "rafter": 0,
         "eaves": {"proj": [], "cut": [], "soffit": "slope", "soffit_face": 0.09},
         "gable": {"proj": []},
+        "plate": dict(DEFAULT_PLATE),
+        "made": {},   # the wall plates this roof made, by eave, so a rebuild changes them in place
         "walls": {},  # "eave_a", "eave_b", "gable_a", "gable_b": the wall under each edge, when one was found
         "theme": "graphite",
     }
     fit_layers(st)
+    return st
+
+
+def upgrade(st: dict) -> dict:
+    """Settings saved by an earlier version, brought up to date: a roof made before wall plates has none."""
+    st.setdefault("plate", dict(DEFAULT_PLATE, on=False))
+    st.setdefault("made", {})
     return st
 
 
@@ -82,6 +95,40 @@ def fit_layers(st: dict) -> None:
     st["gable"]["proj"] = old[1]["proj"] if len(old[1]["proj"]) == n else [0.05 if i == top and i > st["rafter"] else 0.0 for i in range(n)]
 
 
+def per_layer(st: dict) -> list[list]:
+    """The lists that hold one answer per layer; they move with the layers."""
+    return [st["eaves"]["proj"], st["eaves"]["cut"], st["gable"]["proj"]]
+
+
+def add_layer(st: dict) -> None:
+    """A new layer on top of the build-up."""
+    st["layers"].append({"name": "New layer", "material": "", "thickness": 0.025, "role": ""})
+    for answers, first in zip(per_layer(st), (0.0, "plumb", 0.0)):
+        answers.append(first)
+    st["roof_type"] = None
+
+
+def remove_layer(st: dict, i: int) -> None:
+    if len(st["layers"]) < 2 or i == st["rafter"]:
+        return  # a roof keeps its rafter zone
+    for answers in [st["layers"]] + per_layer(st):
+        del answers[i]
+    if i < st["rafter"]:
+        st["rafter"] -= 1
+    st["roof_type"] = None
+
+
+def move_layer(st: dict, i: int, up: bool) -> None:
+    """Swap a layer with the one above or below it; the rafter zone stays the rafter zone."""
+    j = i + 1 if up else i - 1
+    if not 0 <= j < len(st["layers"]):
+        return
+    for answers in [st["layers"]] + per_layer(st):
+        answers[i], answers[j] = answers[j], answers[i]
+    st["rafter"] = j if st["rafter"] == i else i if st["rafter"] == j else st["rafter"]
+    st["roof_type"] = None
+
+
 def check(st: dict) -> list[str]:
     """What is wrong with the settings, in plain words; an empty list when the roof can be built."""
     problems = []
@@ -94,13 +141,39 @@ def check(st: dict) -> list[str]:
             problems.append(f"{layer['name']}: its thickness must be between 1 and 1000 mm.")
     if any(abs(p) > 1 for p in st["eaves"]["proj"] + st["gable"]["proj"]):
         problems.append("A layer can run at most 1000 mm past or short of the overhang.")
+    plate = st["plate"]
+    if plate["on"]:
+        if not 0.02 <= plate["width"] <= 0.4 or not 0.02 <= plate["depth"] <= 0.4:
+            problems.append("The wall plate's width and depth must each be between 20 and 400 mm.")
+        depth = st["layers"][st["rafter"]]["thickness"]
+        if not 0.005 <= notch_depth(st) <= 0.9 * depth:
+            problems.append(f"The notch must be between 5 mm and nine tenths of the rafter zone ({round(0.9 * depth * 1000)} mm) deep.")
+    if problems:
+        return problems
     try:
         frame = frame_of(st)
         for i in range(len(st["layers"])):
-            layer_section(st, i, frame)
+            layer_faces(st, i, frame)
     except ConceptRoofError as e:
         problems.append(str(e))
     return problems
+
+
+def warnings(st: dict) -> list[str]:
+    """Things worth a second look that do not stop the roof being built."""
+    notes = []
+    plate = st["plate"]
+    if plate["on"]:
+        made = [plate_of(st, key) for key in ("eave_a", "eave_b")]
+        if not any(made):
+            notes.append("No wall was found under an eave, so no wall plate is made.")
+        for p in made:
+            if p and p["seat"] > plate["width"] + 0.0005:
+                notes.append(f"The notch's seat ({round(p['seat'] * 1000)} mm) is longer than the wall plate is wide ({round(plate['width'] * 1000)} mm).")
+                break
+    if st["eaves"]["soffit"] == "flat" and st["eaves"]["cut"][st["rafter"]] == "square":
+        notes.append("A flat soffit needs the rafter zone cut plumb; with a square cut the soffit follows the slope.")
+    return notes
 
 
 # ---------------------------------------------------------------------------
@@ -171,19 +244,97 @@ def eave_end(st: dict, i: int, wall: dict | None = None) -> list[tuple[float, fl
     return [(h, z_under(h)), top]
 
 
-def layer_section(st: dict, i: int, frame: dict | None = None) -> list[tuple[float, float]]:
-    """A layer cut across the ridge: one outline over both slopes, as (v, z)."""
+def plate_skin(wall: dict, name: str | None) -> dict:
+    """The skin of a wall that the plate sits on: the innermost one of that name, else the structural skin, else the thickest."""
+    skins = wall["skins"]
+    pick = [s for s in skins if s["name"] == name] or [s for s in skins if s.get("core")]
+    if pick:
+        return max(pick, key=lambda s: s["h1"])
+    return max(skins, key=lambda s: s["h1"] - s["h0"])
+
+
+def notch_depth(st: dict) -> float:
+    """How deep the notch is cut into the rafter zone, measured square to the slope (metres)."""
+    plate = st["plate"]
+    if plate["notch"] == "depth":
+        return plate["notch_value"]
+    if plate["notch"] == "seat":  # a seat length, measured level along the top of the plate
+        return plate["notch_value"] * math.sin(math.radians(st["pitch"]))
+    # The usual notch: a third of the rafter zone, but at a low pitch no deeper than seats it on the plate's own width.
+    return min(st["layers"][st["rafter"]]["thickness"] / 3, plate["width"] * math.sin(math.radians(st["pitch"])))
+
+
+def plate_of(st: dict, key: str) -> dict | None:
+    """The wall plate under an eave ("eave_a" or "eave_b") and the notch over it; None when that eave has none.
+
+    h0 and h1 are the plate's outer and inner faces, measured in from the roof's outline; top and bottom are its levels
+    above the base. The notch's heel stands on the plate's outer face and its seat lies on the plate's top, so the roof
+    stays where it is and the plate's level follows the notch.
+    """
+    plate = st["plate"]
+    wall = (st.get("walls") or {}).get(key)
+    if not plate["on"] or not wall or not wall.get("skins"):
+        return None
+    rad = math.radians(st["pitch"])
+    skin = plate_skin(wall, plate.get("skin"))
+    h0 = (skin["h0"] + skin["h1"]) / 2 - plate["width"] / 2
+    depth = notch_depth(st)
+    seat = depth / math.sin(rad)
+    top = (h0 + seat) * math.tan(rad)
+    return {"h0": h0, "h1": h0 + plate["width"], "top": top, "bottom": top - plate["depth"], "seat": seat, "notch": depth, "skin": skin["name"]}
+
+
+def notch_points(st: dict, key: str) -> list[tuple[float, float]]:
+    """The notch over an eave's plate as (h, z), from the ridge side: where the seat starts, the corner, the foot of the heel."""
+    p = plate_of(st, key)
+    if not p:
+        return []
+    return [(p["h0"] + p["seat"], p["top"]), (p["h0"], p["top"]), (p["h0"], p["h0"] * math.tan(math.radians(st["pitch"])))]
+
+
+def layer_section(st: dict, i: int, frame: dict | None = None, notch: str = "cut") -> list[tuple[float, float]]:
+    """A layer cut across the ridge: one outline over both slopes, as (v, z).
+
+    For the rafter zone, `notch` says how the notches over the wall plates are drawn: "cut" as they are, or "line" with
+    the notch left out but its two points on the underside kept (the same roof where no plate runs under it).
+    """
     frame = frame or frame_of(st)
     span = frame["span"]
     tan = math.tan(math.radians(st["pitch"]))
     under, plumb = stack(st)[i]
     walls = st.get("walls", {})
+    name = st["layers"][i]["name"]
     a = eave_end(st, i, walls.get("eave_a"))
     b = eave_end(st, i, walls.get("eave_b"))
+    under_a, under_b = [], []  # each slope's underside between the ridge and the eave, the ridge end first
+    if i == st["rafter"]:
+        for key, end, points in (("eave_a", a, under_a), ("eave_b", b, under_b)):
+            cut = notch_points(st, key)
+            if cut:
+                if cut[2][0] <= end[0][0] + 0.005:
+                    raise ConceptRoofError("The foot of the rafter zone runs back as far as the wall plate: use a smaller notch, "
+                                           "a sloping soffit or a deeper plumb face.")
+                points += cut if notch == "cut" else [cut[0], cut[2]]
+    if max(h for h, _ in a + b + under_a + under_b) >= span / 2 - 0.01:
+        raise ConceptRoofError(f"{name}: it does not fit between the eaves.")
     ridge_under = span / 2 * tan + under
-    if max(h for h, _ in a + b) >= span / 2 - 0.01:
-        raise ConceptRoofError(f"{st['layers'][i]['name']}: it does not fit between the eaves.")
-    return a + [(span / 2, ridge_under + plumb)] + [(span - h, z) for h, z in reversed(b)] + [(span / 2, ridge_under)]
+
+    def mirrored(points):
+        return [(span - h, z) for h, z in reversed(points)]
+
+    return a + [(span / 2, ridge_under + plumb)] + mirrored(b) + mirrored(under_b) + [(span / 2, ridge_under)] + under_a
+
+
+def notch_triangles(st: dict, frame: dict) -> list[tuple]:
+    """Each notch as a triangle of the rafter zone's section, its corners in the order the section passes them."""
+    span = frame["span"]
+    out = []
+    a, b = notch_points(st, "eave_a"), notch_points(st, "eave_b")
+    if b:
+        out.append(tuple((span - h, z) for h, z in reversed(b)))
+    if a:
+        out.append(tuple(a))
+    return out
 
 
 def layer_run(st: dict, i: int, frame: dict | None = None) -> tuple[float, float]:
@@ -198,28 +349,82 @@ def layer_run(st: dict, i: int, frame: dict | None = None) -> tuple[float, float
     return (a["outer"] if a else 0.0) - out, frame["length"] - (b["outer"] if b else 0.0) + out
 
 
-def layer_faces(st: dict, i: int, frame: dict | None = None) -> list[dict]:
-    """A layer as a closed solid: its section pushed along the ridge, as flat faces in the model's own coordinates."""
+def plate_run(st: dict, frame: dict | None = None) -> tuple[float, float]:
+    """Where the wall plates start and end along the ridge: cut short at the inner faces of the gable walls."""
     frame = frame or frame_of(st)
-    section = layer_section(st, i, frame)
+    walls = st.get("walls", {})
+    a, b = walls.get("gable_a"), walls.get("gable_b")
+    return (a["inner"] if a else 0.0), frame["length"] - (b["inner"] if b else 0.0)
+
+
+def placer(st: dict, frame: dict):
+    """Turns the roof's own (u, v, z) into a point of the model."""
+    (ox, oy), (ux, uy), (vx, vy) = frame["origin"], frame["u"], frame["v"]
+
+    def place(u: float, v: float, z: float) -> list[float]:
+        return [round(ox + u * ux + v * vx, 6), round(oy + u * uy + v * vy, 6), round(st["base_z"] + z, 6)]
+
+    return place
+
+
+def sides(section: list[tuple[float, float]], u0: float, u1: float, place) -> list[dict]:
+    """The faces a section sweeps out between two stations along the ridge, without the ends."""
+    near = [place(u0, v, z) for v, z in section]
+    far = [place(u1, v, z) for v, z in section]
+    n = len(section)
+    return [{"outer": [near[k], near[(k + 1) % n], far[(k + 1) % n], far[k]]} for k in range(n)]
+
+
+def prism(section: list[tuple[float, float]], u0: float, u1: float, place) -> list[dict]:
+    """A section pushed along the ridge: a closed solid."""
+    return [{"outer": [place(u0, v, z) for v, z in section][::-1]}, {"outer": [place(u1, v, z) for v, z in section]}] + sides(section, u0, u1, place)
+
+
+def outward(faces: list[dict]) -> list[dict]:
+    """Every face must look outward: Lapin reads a solid's underside from the way its faces turn."""
+    return faces if signed_volume(faces) >= 0 else [{"outer": face["outer"][::-1]} for face in faces]
+
+
+def layer_faces(st: dict, i: int, frame: dict | None = None) -> list[dict]:
+    """A layer as a closed solid, as flat faces in the model's own coordinates.
+
+    The rafter zone is notched only where a wall plate runs under it, so it is three lengths in one solid: plain over
+    each gable wall and its overhang, notched between them.
+    """
+    frame = frame or frame_of(st)
     u0, u1 = layer_run(st, i, frame)
     if u1 - u0 < 0.05:
         raise ConceptRoofError(f"{st['layers'][i]['name']}: it does not fit between the gables.")
-    (ox, oy), (ux, uy), (vx, vy) = frame["origin"], frame["u"], frame["v"]
+    place = placer(st, frame)
+    triangles = notch_triangles(st, frame) if i == st["rafter"] else []
+    ua, ub = plate_run(st, frame)
+    ua, ub = max(ua, u0), min(ub, u1)
+    if not triangles or ub - ua < 0.05:
+        return outward(prism(layer_section(st, i, frame, notch="line"), u0, u1, place))
+    line, cut = layer_section(st, i, frame, notch="line"), layer_section(st, i, frame, notch="cut")
+    lengths = [r for r in ((line, u0, ua), (cut, ua, ub), (line, ub, u1)) if r[2] - r[1] > 1e-4]
+    faces = [{"outer": [place(lengths[0][1], v, z) for v, z in lengths[0][0]][::-1]},
+             {"outer": [place(lengths[-1][2], v, z) for v, z in lengths[-1][0]]}]
+    for section, start, end in lengths:
+        faces += sides(section, start, end, place)
+    for first, corner, last in triangles:  # the two ends of each notch
+        if ua - u0 > 1e-4:
+            faces.append({"outer": [place(ua, *first), place(ua, *last), place(ua, *corner)]})
+        if u1 - ub > 1e-4:
+            faces.append({"outer": [place(ub, *corner), place(ub, *last), place(ub, *first)]})
+    return outward(faces)
 
-    def point(u: float, v: float, z: float) -> list[float]:
-        return [round(ox + u * ux + v * vx, 6), round(oy + u * uy + v * vy, 6), round(st["base_z"] + z, 6)]
 
-    near = [point(u0, v, z) for v, z in section]
-    far = [point(u1, v, z) for v, z in section]
-    faces = [{"outer": near[::-1]}, {"outer": far}]
-    n = len(section)
-    for k in range(n):
-        m = (k + 1) % n
-        faces.append({"outer": [near[k], near[m], far[m], far[k]]})
-    if signed_volume(faces) < 0:  # every face must look outward: Lapin reads a solid's underside from the way its faces turn
-        faces = [{"outer": face["outer"][::-1]} for face in faces]
-    return faces
+def plate_faces(st: dict, key: str, frame: dict | None = None) -> list[dict] | None:
+    """A wall plate as a closed solid; None when that eave has none."""
+    frame = frame or frame_of(st)
+    p = plate_of(st, key)
+    ua, ub = plate_run(st, frame)
+    if not p or ub - ua < 0.05:
+        return None
+    v0, v1 = (p["h0"], p["h1"]) if key == "eave_a" else (frame["span"] - p["h1"], frame["span"] - p["h0"])
+    section = [(v0, p["bottom"]), (v1, p["bottom"]), (v1, p["top"]), (v0, p["top"])]
+    return outward(prism(section, ua, ub, placer(st, frame)))
 
 
 def signed_volume(faces: list[dict]) -> float:
@@ -239,9 +444,14 @@ def polygon_area(points: list[tuple[float, float]]) -> float:
 
 
 def layer_volume(st: dict, i: int) -> float:
-    """What the layer's solid should measure (m³): its section's area times its run."""
-    u0, u1 = layer_run(st, i)
-    return polygon_area(layer_section(st, i)) * (u1 - u0)
+    """What the layer's solid should measure (m³): its section's area times its run, less the notches over the plates."""
+    frame = frame_of(st)
+    u0, u1 = layer_run(st, i, frame)
+    volume = polygon_area(layer_section(st, i, frame, notch="line")) * (u1 - u0)
+    if i == st["rafter"]:
+        ua, ub = plate_run(st, frame)
+        volume -= sum(polygon_area(list(t)) for t in notch_triangles(st, frame)) * max(0.0, min(ub, u1) - max(ua, u0))
+    return volume
 
 
 # ---------------------------------------------------------------------------
@@ -347,7 +557,8 @@ def walls_under(st: dict, wall_ids: list[str], snap: dict) -> dict:
             for skin in wall["skins"]:
                 h0, h1 = h_line + sign * skin["from"], h_line + sign * skin["to"]
                 skins.append({"name": skin["name"], "h0": round(min(h0, h1), 4), "h1": round(max(h0, h1), 4), "core": skin["core"], "color": skin["color"]})
-            entry = {"id": wall["id"], "skins": skins, "outer": min(s["h0"] for s in skins), "inner": max(s["h1"] for s in skins)}
+            entry = {"id": wall["id"], "skins": skins, "line": round(h_line, 4),
+                     "outer": min(s["h0"] for s in skins), "inner": max(s["h1"] for s in skins)}
             if best is None or abs(h_line) < best[0]:
                 best = (abs(h_line), entry)
         if best:
@@ -416,8 +627,11 @@ def build(st: dict, roof_id: str | None = None) -> str:
     problems = check(st)
     if problems:
         raise ConceptRoofError(" ".join(problems))
-    parts = roof_parts(st, material_colors(snapshot()))
-    stored = {k: v for k, v in st.items() if k != "sketch"}
+    snap = snapshot()
+    colors = material_colors(snap)
+    standing = {n["id"] for n in snap["nodes"]}
+    frame = frame_of(st)
+    parts = roof_parts(st, colors)
     if roof_id:
         lapin.set_body(roof_id, {"parts": parts})
     else:
@@ -426,15 +640,57 @@ def build(st: dict, roof_id: str | None = None) -> str:
         if not made.get("closed"):
             raise ConceptRoofError("Lapin did not take the roof as a closed solid: " + "; ".join(made.get("notes") or []))
         roof_id = made["id"]
+
+    plates = st.setdefault("made", {})  # each eave's wall plate is an element of its own: a timber member
+    for key in ("eave_a", "eave_b"):
+        faces = plate_faces(st, key, frame)
+        old = plates.get(key) if plates.get(key) in standing else None
+        if faces:
+            material = st["plate"].get("material") or "Softwood"
+            body = {"parts": [{"name": "Wall plate", "material": material, "color": colors.get(material) or ROLE_COLORS["structure"], "faces": faces}]}
+            if old:
+                lapin.set_body(old, body)
+            else:
+                plates[key] = plain(lapin.create_body("IfcMember", body, storey=st["storey"], name="Wall plate", owner=OWNER,
+                                                      attrs={"conceptRoof": roof_id}))["id"]
+        else:
+            if old:
+                lapin.element.delete(ids=[old])
+            plates.pop(key, None)
+
+    stored = {k: v for k, v in st.items() if k != "sketch"}
     lapin.element.set_param(id=roof_id, name="Settings", pset=PSET, kind="text", value=json.dumps(stored))
     if st.get("sketch"):
         # The sketch goes first: while it stands, its walls already reach its underside, and Lapin would then take
         # them past the new roof's underside (which is at the same height) to the next surface up.
         lapin.element.delete(ids=[st["sketch"]])
-    wall_ids = sorted({w["id"] for w in (st.get("walls") or {}).values()})
-    if wall_ids:
-        lapin.element.attach_to(ids=wall_ids, end="top", targets=[roof_id])
+    for key, wall in (st.get("walls") or {}).items():
+        # A wall rises to what is over it: an eaves wall to its plate and to the roof, a gable wall to the roof.
+        targets = [roof_id] + ([plates[key]] if key in plates else [])
+        lapin.element.attach_to(ids=[wall["id"]], end="top", targets=targets)
+        if key in ("eave_a", "eave_b"):
+            for layer, offset in enumerate(skin_tops(st, key)):
+                lapin.architecture.set_layer_extent(id=wall["id"], layer=layer, edge="top", offset=offset)
     return roof_id
+
+
+def skin_tops(st: dict, key: str) -> list[float]:
+    """How far each skin of an eaves wall stops above (+) or below (-) the wall's own top, so none pokes into the roof.
+
+    Lapin takes a wall up to what is over its line and makes its top level across its thickness. Under a slope that
+    leaves the outer skins standing proud of the underside, so each skin is set to stop where the underside is lowest
+    over it: at its outer face. The plate's skin, and the skins inside it, stop under the plate.
+    """
+    wall = st["walls"][key]
+    plate = plate_of(st, key)
+    tan = math.tan(math.radians(st["pitch"]))
+    level = plate["bottom"] if plate else wall.get("line", 0.0) * tan  # the wall's own top, above the base level
+    tops = []
+    for skin in wall["skins"]:
+        under_plate = plate and skin["h0"] >= plate["h0"] - 0.001
+        target = level if under_plate else skin["h0"] * tan
+        tops.append(round(max(-1.0, min(1.0, target - level)), 4))
+    return tops
 
 
 def starting_point() -> tuple[dict, str | None]:
@@ -454,6 +710,7 @@ def starting_point() -> tuple[dict, str | None]:
         st = stored_settings(attrs)
         if not st:
             raise ConceptRoofError("This Concept Roof has lost its settings and cannot be reopened.")
+        upgrade(st)
         if walls:
             find_walls(st, walls, snap)
         return st, roof_id
@@ -568,31 +825,57 @@ def draw_build_up(canvas, st: dict, theme: dict, colors: dict[str, str]) -> None
         y -= t
 
 
-def draw_eaves(canvas, st: dict, theme: dict, colors: dict[str, str], dims: bool = True) -> None:
-    """The eaves in section: every layer with its own end, over the wall's own skins when a wall was found."""
+def draw_eaves(canvas, st: dict, theme: dict, colors: dict[str, str], dims: bool = True, focus: str = "eaves") -> None:
+    """The eaves in section: every layer with its own end, the wall plate and its notch, over the wall's own skins.
+
+    `focus` "plate" draws the same section close in on the head of the wall.
+    """
     canvas.delete("all")
     tan = math.tan(math.radians(st["pitch"]))
     wall = (st.get("walls") or {}).get("eave_a")
-    h_far = (wall["inner"] if wall else 0.0) + 0.75
+    plate = plate_of(st, "eave_a")
+    notch = notch_points(st, "eave_a")
+    h_far = max((wall["inner"] if wall else 0.0) + 0.75, (notch[0][0] + 0.3) if notch else 0.0)
     stacks = stack(st)
     polys = []
     for i in range(len(st["layers"])):
         under, plumb = stacks[i]
         end = eave_end(st, i, wall)
         if end[0][0] < h_far:
-            polys.append((i, end + [(h_far, h_far * tan + under + plumb), (h_far, h_far * tan + under)]))
+            poly = end + [(h_far, h_far * tan + under + plumb), (h_far, h_far * tan + under)]
+            polys.append((i, poly + (notch if i == st["rafter"] else [])))
     points = [p for _, poly in polys for p in poly]
     low = min(z for _, z in points) - 0.55
     left = min(h for h, _ in points) - 0.08
-    fit = Fit(canvas, (left, low, h_far, max(z for _, z in points)))
+    box = (left, low, h_far, max(z for _, z in points) + (0.42 if dims else 0))
+    if focus == "plate" and plate:
+        box = (plate["h0"] - 0.42, plate["bottom"] - 0.32, plate["h1"] + 0.40, plate["top"] + 0.42)
+    fit = Fit(canvas, box)
     for skin in (wall["skins"] if wall else []):
-        fit.poly([(skin["h0"], low), (skin["h1"], low), (skin["h1"], skin["h1"] * tan), (skin["h0"], skin["h0"] * tan)],
-                 fill=blend(skin["color"], theme["panel"], 0.35), outline=theme["strong"], width=1)
+        if plate and skin["h0"] >= plate["h0"] - 0.001:  # the plate's skin, and the ones inside it, stop under the plate
+            top = [(skin["h1"], plate["bottom"]), (skin["h0"], plate["bottom"])]
+        else:                                            # the others run up to meet the underside of the rafter zone
+            top = [(skin["h1"], skin["h1"] * tan), (skin["h0"], skin["h0"] * tan)]
+        fit.poly([(skin["h0"], low), (skin["h1"], low)] + top, fill=blend(skin["color"], theme["panel"], 0.35), outline=theme["strong"], width=1)
     for i, poly in polys:
         layer = st["layers"][i]
         fit.poly(poly, fill=blend(layer_color(layer, colors), theme["panel"], 0.5), outline=theme["ink"] if i == st["rafter"] else theme["strong"], width=1)
+    if plate:
+        corners = [(plate["h0"], plate["bottom"]), (plate["h1"], plate["bottom"]), (plate["h1"], plate["top"]), (plate["h0"], plate["top"])]
+        fit.poly(corners, fill=blend(ROLE_COLORS["structure"], theme["panel"], 0.75), outline=theme["ink"], width=1)
+        fit.line(corners[0], corners[2], fill=theme["ink"])
+        fit.line(corners[1], corners[3], fill=theme["ink"])
     fit.line((0, low), (0, 0), fill=theme["quiet"], dash=(4, 3))  # the roof's outline as it was drawn
     if not dims:
+        return
+    if focus == "plate" and plate:  # the notch: its seat along the plate's top, its depth square to the slope
+        rad = math.radians(st["pitch"])
+        corner = (plate["h0"], plate["top"])
+        foot = (corner[0] + plate["notch"] * math.sin(rad), corner[1] - plate["notch"] * math.cos(rad))
+        fit.line(corner, (plate["h0"] + plate["seat"], plate["top"]), fill=theme["accent"], width=3)
+        fit.line(corner, foot, fill=theme["accent"], width=3)
+        fit.text((plate["h0"] + plate["seat"] / 2, plate["top"] + 0.07), f"seat {round(plate['seat'] * 1000)}", fill=theme["ink"], font=("TkDefaultFont", 8))
+        fit.text((plate["h0"] - 0.03, plate["top"] - 0.02), f"notch {round(plate['notch'] * 1000)}", fill=theme["ink"], anchor="e", font=("TkDefaultFont", 8))
         return
     top = len(st["layers"]) - 1
     face = wall["outer"] if wall else 0.0
@@ -646,7 +929,7 @@ def draw_gable(canvas, st: dict, theme: dict, colors: dict[str, str], dims: bool
 # 5. Wizard (the window)
 # ---------------------------------------------------------------------------
 
-STEPS = ["Roof", "Build-up", "Eaves", "Gable", "Review"]
+STEPS = ["Roof", "Build-up", "Eaves", "Wall plate", "Gable", "Review"]
 
 
 class Wizard:
@@ -663,8 +946,8 @@ class Wizard:
         self.autopilot = autopilot
         self.root = tk.Tk()
         self.root.title("Concept Roof")
-        self.root.geometry("960x600+90+60")
-        self.root.minsize(900, 560)
+        self.root.geometry("1060x620+90+60")
+        self.root.minsize(1000, 580)
         self.root.protocol("WM_DELETE_WINDOW", self.cancel)
         self.vars: list = []
         self.render()
@@ -680,8 +963,8 @@ class Wizard:
     def label(self, parent, text, quiet=False, caps=False, bold=False, size=9, **kw):
         t = self.theme
         font = ("TkFixedFont", 8) if caps else ("TkDefaultFont", size, "bold" if bold else "normal")
-        return self.tk.Label(parent, text=text.upper() if caps else text, fg=t["quiet"] if quiet or caps else t["ink"],
-                             bg=parent["bg"], font=font, **kw)
+        kw.setdefault("fg", t["quiet"] if quiet or caps else t["ink"])
+        return self.tk.Label(parent, text=text.upper() if caps else text, bg=parent["bg"], font=font, **kw)
 
     def button(self, parent, text, command, primary=False, state="normal"):
         t = self.theme
@@ -753,13 +1036,14 @@ class Wizard:
 
         body = tk.Frame(main, bg=t["panel"], highlightthickness=1, highlightbackground=t["rule"])
         body.pack(fill="both", expand=True)
-        self.form = tk.Frame(body, bg=t["panel"], width=330)
+        self.form = tk.Frame(body, bg=t["panel"], width=430)
         self.form.pack(side="left", fill="y", padx=14, pady=12)
         self.form.pack_propagate(False)
         self.picture = tk.Frame(body, bg=t["panel"])
         self.picture.pack(side="left", fill="both", expand=True, padx=(0, 12), pady=12)
         self.label(self.form, STEPS[self.step], caps=True).pack(anchor="w", pady=(0, 8))
-        [self.step_roof, self.step_build_up, self.step_eaves, self.step_gable, self.step_review][self.step]()
+        self.after_refresh = None
+        [self.step_roof, self.step_build_up, self.step_eaves, self.step_plate, self.step_gable, self.step_review][self.step]()
         self.refresh()
 
     def canvas(self, height=470, width=400):
@@ -783,7 +1067,9 @@ class Wizard:
         self.apply_button.config(state="disabled" if problems else "normal")
         try:
             self.redraw()
-        except (ConceptRoofError, ValueError, ZeroDivisionError):
+            if self.after_refresh:
+                self.after_refresh()
+        except (ConceptRoofError, ValueError, ZeroDivisionError, KeyError):
             pass
 
     def number(self, text: str, scale: float = 1.0) -> float | None:
@@ -804,7 +1090,7 @@ class Wizard:
     def step_roof(self) -> None:
         st = self.st
         self.label(self.form, "Read from the roof you drew. Click an edge on the plan to switch it between pitched (an eave) and gable.",
-                   quiet=True, wraplength=320, justify="left").pack(anchor="w", pady=(0, 10))
+                   quiet=True, wraplength=420, justify="left").pack(anchor="w", pady=(0, 10))
         self.entry(self.row(self.form, "Pitch (°)"), f"{st['pitch']:g}", lambda v: self.set(st, "pitch", v, 1.0)).pack(side="right")
         self.entry(self.row(self.form, "Eaves overhang (mm)"), f"{st['eaves_overhang'] * 1000:g}", lambda v: self.set(st, "eaves_overhang", v)).pack(side="right")
         self.entry(self.row(self.form, "Gable overhang (mm)"), f"{st['gable_overhang'] * 1000:g}", lambda v: self.set(st, "gable_overhang", v)).pack(side="right")
@@ -813,10 +1099,24 @@ class Wizard:
         count = {kind: sum(1 for key in found if names[key] == kind) for kind in ("eave", "gable")}
         self.label(self.form, f"Walls found under the roof: {count['eave']} at the eaves, {count['gable']} at the gables. "
                    "An overhang is measured from the outer face of the wall under it, or from the drawn outline where there is no wall.",
-                   quiet=True, wraplength=320, justify="left").pack(anchor="w", pady=(14, 0))
+                   quiet=True, wraplength=420, justify="left").pack(anchor="w", pady=(14, 0))
+        self.button(self.form, "Use the walls selected in Lapin", self.use_selected_walls).pack(anchor="w", pady=(10, 0))
         self.plan = self.canvas()
         self.plan.bind("<Button-1>", self.click_plan)
         self.redraw = lambda: setattr(self, "edges", draw_plan(self.plan, st, self.theme))
+
+    def use_selected_walls(self) -> None:
+        """Take the walls selected in Lapin's window as the walls that carry the roof."""
+        try:
+            kinds = {n["id"]: n["type"] for n in snapshot()["nodes"]}
+            walls = [e.id for e in lapin.selection() if kinds.get(e.id) == "IfcWall"]
+        except Exception:  # noqa: BLE001 - no window to ask, or Lapin could not say
+            walls = []
+        if walls:
+            find_walls(self.st, walls)
+            self.render()
+        else:
+            self.message.config(text="Select the walls under the roof in Lapin first.", fg=self.theme["accent"])
 
     def click_plan(self, event) -> None:
         """Switch the clicked edge between eave and gable; its opposite follows and the other pair takes the other kind."""
@@ -836,38 +1136,62 @@ class Wizard:
             self.render()
 
     def step_build_up(self) -> None:
-        st = self.st
-        sources = ["Tiles on rafters (default)"] + [t["name"] for t in self.types]
-        current = next((t["name"] for t in self.types if t["id"] == st.get("roof_type")), None)
+        st, t = self.st, self.theme
+        sources = ["Tiles on rafters (default)"] + [x["name"] for x in self.types]
+        current = next((x["name"] for x in self.types if x["id"] == st.get("roof_type")), None)
         if current is None and st["layers"] != DEFAULT_LAYERS:
             sources.insert(0, "As it is now")
             current = "As it is now"
-        self.label(self.form, "The build-up comes from a roof type of the project. Choose the layer that is the rafter zone.",
-                   quiet=True, wraplength=320, justify="left").pack(anchor="w", pady=(0, 10))
-        self.choice(self.row(self.form, "Roof type"), current or sources[0], sources, self.pick_type, width=22).pack(side="right")
-        self.label(self.form, "Layers, top first", caps=True).pack(anchor="w", pady=(14, 4))
+        self.label(self.form, "Start from a roof type of the project, then add, remove and reorder layers as you need. "
+                   "The dot marks the rafter zone.", quiet=True, wraplength=420, justify="left").pack(anchor="w", pady=(0, 10))
+        self.choice(self.row(self.form, "Start from"), current or sources[0], sources, self.pick_type, width=26).pack(side="right")
+        head = self.tk.Frame(self.form, bg=t["panel"])
+        head.pack(fill="x", pady=(14, 2))
+        self.label(head, "Layers, top first", caps=True).pack(side="left")
+        self.label(head, "mm", caps=True, width=17).pack(side="right")
+        self.label(head, "Material", caps=True, width=15).pack(side="right")
         rafter = self.tk.IntVar(value=st["rafter"])
         self.vars.append(rafter)
-        t = self.theme
         for i in range(len(st["layers"]) - 1, -1, -1):
             layer = st["layers"][i]
             line = self.tk.Frame(self.form, bg=t["panel"])
             line.pack(fill="x", pady=1)
             self.tk.Radiobutton(line, variable=rafter, value=i, command=lambda: self.pick_rafter(rafter.get()), bg=t["panel"],
                                 activebackground=t["panel"], selectcolor=t["raised"], fg=t["accent"], highlightthickness=0).pack(side="left")
-            self.tk.Frame(line, bg=layer_color(layer, self.colors), width=10, height=10).pack(side="left", padx=(0, 6))
-            self.label(line, layer["name"]).pack(side="left")
-            self.label(line, f"{layer['thickness'] * 1000:g} mm", quiet=True).pack(side="right")
-        self.label(self.form, "The marked layer is the rafter zone: the soffit acts on it, and the layers under it stop at the wall.",
-                   quiet=True, wraplength=320, justify="left").pack(anchor="w", pady=(12, 0))
+            name = self.entry(line, layer["name"], lambda v, layer=layer: self.set_text(layer, "name", v), width=15)
+            name.config(justify="left")
+            name.pack(side="left")
+            for text, command in (("\u2715", lambda i=i: self.edit_layers(remove_layer, i)), ("\u2193", lambda i=i: self.edit_layers(move_layer, i, False)),
+                                  ("\u2191", lambda i=i: self.edit_layers(move_layer, i, True))):
+                self.tk.Button(line, text=text, command=command, relief="flat", bd=0, width=2, bg=t["raised"], fg=t["ink"], cursor="hand2",
+                               activebackground=t["accent"], activeforeground=t["on_accent"], highlightthickness=1,
+                               highlightbackground=t["rule"]).pack(side="right", padx=1)
+            self.entry(line, f"{layer['thickness'] * 1000:g}", lambda v, layer=layer: self.set(layer, "thickness", v), width=5).pack(side="right", padx=4)
+            material = self.entry(line, layer.get("material", ""), lambda v, layer=layer: self.set_text(layer, "material", v), width=14)
+            material.config(justify="left")
+            material.pack(side="right")
+        self.button(self.form, "+ Add a layer on top", lambda: self.edit_layers(add_layer)).pack(anchor="w", pady=(8, 0))
+        self.label(self.form, "The soffit and the notch act on the rafter zone, and the layers under it stop at the wall. "
+                   "A material is a name: Lapin makes it if the project has none of that name.",
+                   quiet=True, wraplength=420, justify="left").pack(anchor="w", pady=(12, 0))
         slice_ = self.canvas()
         self.redraw = lambda: draw_build_up(slice_, st, self.theme, self.colors)
+
+    def set_text(self, where: dict, key: str, text: str) -> None:
+        where[key] = text.strip()
+        self.st["roof_type"] = None if key == "material" else self.st.get("roof_type")
+        self.refresh()
+
+    def edit_layers(self, change, *args) -> None:
+        """Add, remove or move a layer, then draw the step again."""
+        change(self.st, *args)
+        self.render()
 
     def pick_type(self, name: str) -> None:
         st = self.st
         if name == "As it is now":
             return
-        chosen = next((t for t in self.types if t["name"] == name), None)
+        chosen = next((x for x in self.types if x["name"] == name), None)
         st["roof_type"] = chosen["id"] if chosen else None
         st["layers"] = [dict(layer) for layer in (chosen["layers"] if chosen else DEFAULT_LAYERS)]
         st["rafter"] = -1
@@ -882,7 +1206,7 @@ class Wizard:
     def step_eaves(self) -> None:
         st, t = self.st, self.theme
         self.label(self.form, "How far each layer runs past the overhang, and how its end is cut.",
-                   quiet=True, wraplength=320, justify="left").pack(anchor="w", pady=(0, 8))
+                   quiet=True, wraplength=420, justify="left").pack(anchor="w", pady=(0, 8))
         head = self.tk.Frame(self.form, bg=t["panel"])
         head.pack(fill="x")
         self.label(head, "Layer", caps=True).pack(side="left")
@@ -904,7 +1228,7 @@ class Wizard:
         self.entry(self.row(self.form, "Plumb face left above a flat soffit (mm)"), f"{st['eaves']['soffit_face'] * 1000:g}",
                    lambda v: self.set(st["eaves"], "soffit_face", v), width=7).pack(side="right")
         self.label(self.form, "A flat soffit cuts the pointed foot of the rafter zone off level. It needs a plumb cut.",
-                   quiet=True, wraplength=320, justify="left").pack(anchor="w", pady=(8, 0))
+                   quiet=True, wraplength=420, justify="left").pack(anchor="w", pady=(8, 0))
         section = self.canvas()
         self.redraw = lambda: draw_eaves(section, st, self.theme, self.colors)
 
@@ -916,10 +1240,68 @@ class Wizard:
         self.st["eaves"]["soffit"] = soffit
         self.refresh()
 
+    def step_plate(self) -> None:
+        st, t = self.st, self.theme
+        plate = st["plate"]
+        wall = (st.get("walls") or {}).get("eave_a")
+        self.label(self.form, "A timber plate along each eave, on one skin of the wall below. The rafter zone is notched over it; "
+                   "the roof stays where it is and the plate's level follows the notch. Gables have no plate.",
+                   quiet=True, wraplength=420, justify="left").pack(anchor="w", pady=(0, 10))
+        if not wall:
+            self.label(self.form, "No wall was found under the eaves, so there is nothing to put a plate on. "
+                       "Select the walls on the Roof step.", wraplength=420, justify="left").pack(anchor="w")
+            self.canvas()
+            self.redraw = lambda: None
+            return
+        self.choice(self.row(self.form, "Wall plate"), "on" if plate["on"] else "off", ["on", "off"], self.pick_plate, width=7).pack(side="right")
+        skins = [s["name"] for s in wall["skins"]]
+        self.choice(self.row(self.form, "Sits on the wall's"), plate_skin(wall, plate.get("skin"))["name"], skins,
+                    lambda v: self.pick(plate, "skin", v), width=18).pack(side="right")
+        self.entry(self.row(self.form, "Width (mm)"), f"{plate['width'] * 1000:g}", lambda v: self.set(plate, "width", v)).pack(side="right")
+        self.entry(self.row(self.form, "Depth (mm)"), f"{plate['depth'] * 1000:g}", lambda v: self.set(plate, "depth", v)).pack(side="right")
+        self.label(self.form, "Notch", caps=True).pack(anchor="w", pady=(16, 4))
+        names = {"third": "one third", "depth": "a depth", "seat": "a seat length"}
+        self.choice(self.row(self.form, "Set by"), names[plate["notch"]], list(names.values()),
+                    lambda v: self.pick_notch(next(k for k, n in names.items() if n == v)), width=12).pack(side="right")
+        if plate["notch"] != "third":
+            what = "Depth, square to the slope (mm)" if plate["notch"] == "depth" else "Seat, along the plate's top (mm)"
+            self.entry(self.row(self.form, what), f"{plate['notch_value'] * 1000:g}", lambda v: self.set(plate, "notch_value", v)).pack(side="right")
+        readout = self.label(self.form, "", wraplength=420, justify="left")
+        readout.pack(anchor="w", pady=(10, 0))
+        self.label(self.form, "One third is a third of the rafter zone's depth, and at a low pitch no deeper than seats it on the plate's own width.",
+                   quiet=True, wraplength=420, justify="left").pack(anchor="w", pady=(8, 0))
+        section = self.canvas()
+        self.redraw = lambda: draw_eaves(section, st, self.theme, self.colors, focus="plate")
+
+        def say() -> None:
+            p = plate_of(st, "eave_a")
+            notes = warnings(st)
+            readout.config(text=(f"Notch {round(p['notch'] * 1000)} mm deep, seat {round(p['seat'] * 1000)} mm. " if p else "No wall plate. ")
+                           + " ".join(notes), fg=t["accent"] if notes else t["ink"])
+
+        self.after_refresh = say
+
+    def pick(self, where: dict, key: str, value) -> None:
+        where[key] = value
+        self.refresh()
+
+    def pick_plate(self, value: str) -> None:
+        self.st["plate"]["on"] = value == "on"
+        self.refresh()
+
+    def pick_notch(self, mode: str) -> None:
+        plate = self.st["plate"]
+        if mode != plate["notch"]:  # start the typed value from what the notch is now
+            p = plate_of(self.st, "eave_a")
+            if p and mode in ("depth", "seat"):
+                plate["notch_value"] = round(p["notch"] if mode == "depth" else p["seat"], 3)
+            plate["notch"] = mode
+        self.render()
+
     def step_gable(self) -> None:
         st, t = self.st, self.theme
         self.label(self.form, "How far each layer runs past the gable overhang. Every layer is cut vertically here.",
-                   quiet=True, wraplength=320, justify="left").pack(anchor="w", pady=(0, 8))
+                   quiet=True, wraplength=420, justify="left").pack(anchor="w", pady=(0, 8))
         head = self.tk.Frame(self.form, bg=t["panel"])
         head.pack(fill="x")
         self.label(head, "Layer", caps=True).pack(side="left")
@@ -944,12 +1326,16 @@ class Wizard:
             ("Build-up", f"{len(st['layers'])} layers, {sum(layer['thickness'] for layer in st['layers']) * 1000:g} mm"),
             ("Rafter zone", f"{rafter['name']}, {rafter['thickness'] * 1000:g} mm"),
             ("Soffit", "flat" if st["eaves"]["soffit"] == "flat" else "follows the slope"),
+            ("Wall plate", (lambda p: f"{st['plate']['width'] * 1000:g} × {st['plate']['depth'] * 1000:g} on {p['skin']}, notch {round(p['notch'] * 1000)}"
+                            if p else "none")(plate_of(st, "eave_a"))),
             ("Walls to attach", str(len({w["id"] for w in (st.get("walls") or {}).values()}))),
         ]
         for name, value in lines:
             self.label(self.row(self.form, name), value).pack(side="right")
+        for note in warnings(st):
+            self.label(self.form, note, wraplength=420, justify="left", fg=self.theme["accent"]).pack(anchor="w", pady=(10, 0))
         self.label(self.form, "Apply builds the roof as one undo step, attaches the walls and removes the roof you drew.",
-                   quiet=True, wraplength=320, justify="left").pack(anchor="w", pady=(14, 0))
+                   quiet=True, wraplength=420, justify="left").pack(anchor="w", pady=(14, 0))
         eaves, gable = self.canvas(height=232), self.canvas(height=232)
 
         def both() -> None:
