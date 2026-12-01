@@ -491,6 +491,47 @@ class Plans(unittest.TestCase):
         self.assertAlmostEqual(cr.signed_volume(cr.plan_layer_faces(notched, r + 1)), cr.signed_volume(cr.plan_layer_faces(plain_roof, r + 1)), places=6)
 
 
+class PlateRules(unittest.TestCase):
+    BRICK = {"id": "w", "outer": -0.145, "inner": 0.14, "skins": [
+        {"name": "Render", "h0": -0.145, "h1": -0.125, "core": False}, {"name": "Brick", "h0": -0.125, "h1": 0.125, "core": True},
+        {"name": "Plaster", "h0": 0.125, "h1": 0.14, "core": False}]}
+
+    def test_the_plate_matches_the_layer_it_sits_on_by_default(self):
+        st = walled()
+        self.assertTrue(st["plate"]["match"])
+        p = cr.plate_of(st, "eave_a")
+        self.assertAlmostEqual(p["h1"] - p["h0"], 0.100, places=6)          # the blockwork, 100 mm
+        st["walls"] = {k: dict(self.BRICK, id=k) for k in st["walls"]}
+        p = cr.plate_of(st, "eave_a")
+        self.assertAlmostEqual(p["h1"] - p["h0"], 0.250, places=6)          # a 250 mm brick wall: a 250 mm plate
+        self.assertAlmostEqual((p["h0"] + p["h1"]) / 2, 0.0, places=6)      # centred on the brick
+        self.assertEqual(cr.check(st), [])
+
+    def test_unticked_the_plate_takes_the_width_set(self):
+        st = walled()
+        st["walls"] = {k: dict(self.BRICK, id=k) for k in st["walls"]}
+        st["plate"].update(match=False, width=0.100)
+        p = cr.plate_of(st, "eave_a")
+        self.assertAlmostEqual(p["h1"] - p["h0"], 0.100, places=6)
+
+    def test_a_wall_that_is_not_structural_gets_no_plate(self):
+        st = walled()
+        st["walls"]["eave_a"]["structural"] = False
+        self.assertIsNone(cr.plate_of(st, "eave_a"))
+        self.assertIsNotNone(cr.plate_of(st, "eave_b"))
+        self.assertEqual(cr.check(st), [])
+        for i in range(len(st["layers"])):
+            self.assertTrue(all(c == 2 for c in edges_of(cr.layer_faces(st, i)).values()))
+
+    def test_a_wall_with_no_layers_is_one_layer_the_whole_of_it(self):
+        st = walled()
+        st["walls"] = {k: {"id": k, "outer": -0.2, "inner": 0.1, "skins": [{"name": "Wall", "h0": -0.2, "h1": 0.1, "core": True}]}
+                       for k in st["walls"]}
+        p = cr.plate_of(st, "eave_a")
+        self.assertAlmostEqual(p["h1"] - p["h0"], 0.300, places=6)
+        self.assertEqual(cr.check(st), [])
+
+
 class GableMitre(unittest.TestCase):
     LAYERS = [{"name": "Plasterboard", "thickness": 0.015, "role": "finish"},
               {"name": "Lining", "thickness": 0.060, "role": "finish"},
@@ -517,6 +558,18 @@ class GableMitre(unittest.TestCase):
 
 class Insulation(unittest.TestCase):
     """The insulation between the rafters, a ventilated void over it."""
+
+    def test_it_closes_where_it_stops_just_where_the_plate_does(self):
+        # walls with no insulation of their own (render, brick, plaster: Lapin's default): the insulation stops at the
+        # gable walls' inner faces, where the wall plates stop too; its ends must still be faces
+        st = walled(fill=dict(cr.DEFAULT_FILL, on=True))
+        wall = {"id": "w", "outer": -0.145, "inner": 0.14, "skins": [
+            {"name": "Render", "h0": -0.145, "h1": -0.125, "core": False}, {"name": "Brick", "h0": -0.125, "h1": 0.125, "core": True},
+            {"name": "Plaster", "h0": 0.125, "h1": 0.14, "core": False}]}
+        st["walls"] = {key: dict(wall, id=key) for key in st["walls"]}
+        self.assertEqual(cr.check(st), [])
+        for shell in cr.plan_fill_shells(st) + cr.rafter_shells(st):
+            self.assertTrue(all(c == 2 for c in edges_of(shell).values()))
 
     def test_it_fills_the_rafter_zone_up_to_the_void_over_the_whole_plan(self):
         st = settings()  # no walls: it runs to the drawn outline all round

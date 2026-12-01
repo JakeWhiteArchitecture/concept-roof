@@ -43,6 +43,7 @@ DEFAULT_LAYERS = [  # bottom first, as Lapin lists a roof's layers
 ]
 DEFAULT_PLATE = {  # the wall plate under each eave, and the notch that seats the rafter zone on it
     "on": True, "skin": None, "width": 0.100, "depth": 0.050, "material": "Softwood",
+    "match": True,  # the plate as wide as the wall's layer it sits on (else "width")
     "notch": "third", "notch_value": 0.050,  # "third" of the rafter zone's depth, or a "depth" or a "seat" length in notch_value
 }
 # Materials Concept Roof brings with it, made in the project when it has none of that name. A rafter zone is mostly the
@@ -174,8 +175,10 @@ def check(st: dict) -> list[str]:
         problems.append("A layer can run at most 1000 mm past or short of the overhang.")
     plate = st["plate"]
     if plate["on"]:
-        if not 0.02 <= plate["width"] <= 0.4 or not 0.02 <= plate["depth"] <= 0.4:
-            problems.append("The wall plate's width and depth must each be between 20 and 400 mm.")
+        if not plate.get("match", True) and not 0.02 <= plate["width"] <= 0.4:
+            problems.append("The wall plate's width must be between 20 and 400 mm.")
+        if not 0.02 <= plate["depth"] <= 0.4:
+            problems.append("The wall plate's depth must be between 20 and 400 mm.")
         depth = st["layers"][st["rafter"]]["thickness"]
         if not 0.005 <= notch_depth(st) <= 0.9 * depth:
             problems.append(f"The notch must be between 5 mm and nine tenths of the rafter zone ({round(0.9 * depth * 1000)} mm) deep.")
@@ -195,6 +198,15 @@ def check(st: dict) -> list[str]:
             frame = frame_of(st)
             for i in range(len(st["layers"])):
                 layer_faces(st, i, frame)
+        if fill.get("on"):  # the insulation and the rafter zone round it are solids of their own: each must close too
+            for shell in plan_fill_shells(st):
+                if open_edges(shell):
+                    problems.append(f"{fill.get('name') or 'Insulation'}: its solid does not close on this plan.")
+                    break
+            for shell in rafter_shells(st):
+                if open_edges(shell):
+                    problems.append(f"{st['layers'][st['rafter']]['name']}: its solid round the insulation does not close on this plan.")
+                    break
     except ConceptRoofError as e:
         problems.append(str(e))
     return problems
@@ -209,8 +221,8 @@ def warnings(st: dict) -> list[str]:
         if not any(made):
             notes.append("No wall was found under an eave, so no wall plate is made.")
         for p in made:
-            if p and p["seat"] > plate["width"] + 0.0005:
-                notes.append(f"The notch's seat ({round(p['seat'] * 1000)} mm) is longer than the wall plate is wide ({round(plate['width'] * 1000)} mm).")
+            if p and p["seat"] > p["h1"] - p["h0"] + 0.0005:
+                notes.append(f"The notch's seat ({round(p['seat'] * 1000)} mm) is longer than the wall plate is wide ({round((p['h1'] - p['h0']) * 1000)} mm).")
                 break
     if st["eaves"]["soffit"] == "flat" and st["eaves"]["cut"][st["rafter"]] == "square":
         notes.append("A flat soffit needs the rafter zone cut plumb; with a square cut the soffit follows the slope.")
@@ -339,8 +351,11 @@ def notch_depth(st: dict) -> float:
         return plate["notch_value"]
     if plate["notch"] == "seat":  # a seat length, measured level along the top of the plate
         return plate["notch_value"] * math.sin(math.radians(st["pitch"]))
-    # The usual notch: a third of the rafter zone, but at a low pitch no deeper than seats it on the plate's own width.
-    return min(st["layers"][st["rafter"]]["thickness"] / 3, plate["width"] * math.sin(math.radians(st["pitch"])))
+    # The usual notch: a third of the rafter zone, but at a low pitch no deeper than seats it on the plate's own width
+    # (the narrowest plate's, where each matches its wall's layer).
+    walls = st.get("walls") or {}
+    widths = [plate_width(st, walls.get(k)) for k in plate_keys(st) if walls.get(k)] or [plate_width(st, None)]
+    return min(st["layers"][st["rafter"]]["thickness"] / 3, min(widths) * math.sin(math.radians(st["pitch"])))
 
 
 def plate_of(st: dict, key: str) -> dict | None:
@@ -354,15 +369,28 @@ def plate_of(st: dict, key: str) -> dict | None:
     wall = (st.get("walls") or {}).get(key)
     if not plate["on"] or not wall or not wall.get("skins"):
         return None
+    if wall.get("structural") is False:
+        return None  # a wall Lapin does not take as load-bearing (a partition, or its Structural tick cleared) carries none
     if key.startswith("e") and key[1:].isdigit() and st["kinds"][int(key[1:])] != "eave":
         return None  # a gable carries no plate
     rad = math.radians(st["pitch"])
     skin = plate_skin(wall, plate.get("skin"))
-    h0 = (skin["h0"] + skin["h1"]) / 2 - plate["width"] / 2
+    width = plate_width(st, wall)
+    h0 = (skin["h0"] + skin["h1"]) / 2 - width / 2
     depth = notch_depth(st)
     seat = depth / math.sin(rad)
     top = (h0 + seat) * math.tan(rad)
-    return {"h0": h0, "h1": h0 + plate["width"], "top": top, "bottom": top - plate["depth"], "seat": seat, "notch": depth, "skin": skin["name"]}
+    return {"h0": h0, "h1": h0 + width, "top": top, "bottom": top - plate["depth"], "seat": seat, "notch": depth, "skin": skin["name"]}
+
+
+def plate_width(st: dict, wall: dict | None) -> float:
+    """How wide a wall's plate is: the width of the layer it sits on when the plate matches it (the default), else the
+    width set."""
+    plate = st["plate"]
+    if plate.get("match", True) and wall and wall.get("skins"):
+        skin = plate_skin(wall, plate.get("skin"))
+        return round(skin["h1"] - skin["h0"], 6)
+    return plate["width"]
 
 
 def notch_points(st: dict, key: str) -> list[tuple[float, float]]:
@@ -1415,8 +1443,24 @@ def _slope_layer_faces(st: dict, slope: dict, i: int, fill: bool = False) -> lis
         line_regions += clip_half(rest, lambda p, nrm=nrm, c=c: -(nrm[0] * p[0] + nrm[1] * p[1] + c), (-nrm[1], nrm[0]))
         rest = clip_half(rest, lambda p, nrm=nrm, c=c: nrm[0] * p[0] + nrm[1] * p[1] + c, (nrm[1], -nrm[0]))
 
+    def inside(p) -> bool:  # in the slope's plan (even-odd over its regions)
+        hits = 0
+        for r in regions:
+            for k in range(len(r)):
+                (x1, y1), (x2, y2) = r[k], r[k - 1]
+                if (y1 > p[1]) != (y2 > p[1]) and p[0] < x1 + (p[1] - y1) * (x2 - x1) / (y2 - y1):
+                    hits += 1
+        return hits % 2 == 1
+
     def on_band(a, b) -> bool:
-        return any(abs(nrm[0] * a[0] + nrm[1] * a[1] + c) < 1e-7 and abs(nrm[0] * b[0] + nrm[1] * b[1] + c) < 1e-7 for nrm, c in bands)
+        """An edge where the notched and the plain lengths meet inside the slope: no face there. Where the band line is
+        the slope's own end (the insulation stopping just where the plate does, at a gable wall's inner face), the face
+        is the solid's end, and stays."""
+        for nrm, c in bands:
+            if abs(nrm[0] * a[0] + nrm[1] * a[1] + c) < 1e-7 and abs(nrm[0] * b[0] + nrm[1] * b[1] + c) < 1e-7:
+                mid = ((a[0] + b[0]) / 2, (a[1] + b[1]) / 2)
+                return inside((mid[0] + nrm[0] * 1e-5, mid[1] + nrm[1] * 1e-5)) and inside((mid[0] - nrm[0] * 1e-5, mid[1] - nrm[1] * 1e-5))
+        return False
 
     cut, line = section("cut"), section("line")
     if len(cut) < 3 or len(line) < 3:
@@ -2056,17 +2100,46 @@ def wall_skins(wall_id: str, snap: dict) -> dict | None:
     usage_id = next((r["relating"] for r in snap["relations"] if r["class"] == "IfcRelAssociatesMaterial" and wall_id in r["related"]), None)
     nodes = {n["id"]: n for n in snap["nodes"]}
     usage = nodes.get(usage_id)
-    if not usage or usage["type"] != "IfcMaterialLayerSetUsage":
-        return None
-    layers = nodes[usage["props"]["forLayerSet"]]["props"]["layers"]
-    at = float(usage["props"].get("offsetFromReferenceLine") or 0.0)
     skins = []
-    for layer in layers:
-        name = nodes.get(layer["material"], {}).get("name") or str(layer["material"])
-        color = (nodes.get(layer["material"], {}).get("props") or {}).get("color") or "#b8b8b8"
-        skins.append({"name": name, "from": at, "to": at + layer["thickness"], "core": bool(layer.get("core")), "color": color})
-        at += layer["thickness"]
-    return {"id": wall_id, "start": attrs["start"], "end": attrs["end"], "skins": skins}
+    if usage and usage["type"] == "IfcMaterialLayerSetUsage":
+        layers = nodes[usage["props"]["forLayerSet"]]["props"]["layers"]
+        at = float(usage["props"].get("offsetFromReferenceLine") or 0.0)
+        for layer in layers:
+            name = nodes.get(layer["material"], {}).get("name") or str(layer["material"])
+            color = (nodes.get(layer["material"], {}).get("props") or {}).get("color") or "#b8b8b8"
+            skins.append({"name": name, "from": at, "to": at + layer["thickness"], "core": bool(layer.get("core")), "color": color})
+            at += layer["thickness"]
+    else:  # a wall with no layers (one material, or none: an imported wall): the whole of it, as one layer, from its shape
+        across = whole_wall(wall_id, attrs)
+        if not across:
+            return None
+        material = (usage or {}).get("name") if usage and usage["type"] == "IfcMaterial" else None
+        skins = [{"name": material or "Wall", "from": across[0], "to": across[1], "core": True, "color": "#b8b8b8"}]
+    return {"id": wall_id, "start": attrs["start"], "end": attrs["end"], "skins": skins, "structural": wall_structural(wall_id)}
+
+
+def whole_wall(wall_id: str, attrs: dict) -> tuple[float, float] | None:
+    """How far a wall reaches either side of its line (to its left, as its layers are listed), from its shape."""
+    (ax, ay), (bx, by) = attrs["start"], attrs["end"]
+    size = math.hypot(bx - ax, by - ay)
+    if size < 1e-6:
+        return None
+    left = (-(by - ay) / size, (bx - ax) / size)
+    try:
+        offs = [(p[0] - ax) * left[0] + (p[1] - ay) * left[1] for t in so.triangles_of([wall_id]) for p in t]
+    except Exception:  # noqa: BLE001 (not drawn, or no Solid Operations)
+        return None
+    return (min(offs), max(offs)) if offs and max(offs) - min(offs) > 0.01 else None
+
+
+def wall_structural(wall_id: str) -> bool:
+    """Whether Lapin takes a wall as load-bearing, as its Properties show it: its own Structural tick, else its type's,
+    else Lapin's rule (a wall bears load unless it is a partition). True when this Lapin cannot say."""
+    try:
+        rows = plain(lapin.query("element.structural", {"ids": [wall_id]}))
+        return bool(rows[0].get("effective", True)) if rows else True
+    except Exception:  # noqa: BLE001 (a Lapin before the Structural tick)
+        return True
 
 
 def walls_under(st: dict, wall_ids: list[str], snap: dict) -> dict:
@@ -2119,7 +2192,7 @@ def wall_along(walls: list[dict], start, along, size: float, inward) -> dict | N
             h0, h1 = h_line + sign * skin["from"], h_line + sign * skin["to"]
             skins.append({"name": skin["name"], "h0": round(min(h0, h1), 4), "h1": round(max(h0, h1), 4), "core": skin["core"], "color": skin["color"]})
         entry = {"id": wall["id"], "skins": skins, "line": round(h_line, 4),
-                 "outer": min(s["h0"] for s in skins), "inner": max(s["h1"] for s in skins)}
+                 "outer": min(s["h0"] for s in skins), "inner": max(s["h1"] for s in skins), "structural": wall.get("structural", True)}
         if best is None or abs(h_line) < best[0]:
             best = (abs(h_line), entry)
     return best[1] if best else None
@@ -2796,6 +2869,15 @@ class Wizard:
         var.trace_add("write", lambda *_: on_change(var.get()))
         return box
 
+    def check(self, parent, text: str, value: bool, on_change):
+        """A tick box: on_change(True or False) when it is clicked."""
+        t = self.theme
+        var = self.tk.BooleanVar(value=value)
+        self.vars.append(var)
+        return self.tk.Checkbutton(parent, text=text, variable=var, command=lambda: on_change(bool(var.get())), bg=t["panel"],
+                                   fg=t["ink"], activebackground=t["panel"], activeforeground=t["ink"], selectcolor=t["raised"],
+                                   highlightthickness=0, bd=0, font=("TkDefaultFont", 9), anchor="w")
+
     def choice(self, parent, value: str, options: list[str], on_change, width=10):
         t = self.theme
         var = self.tk.StringVar(value=value)
@@ -3127,7 +3209,17 @@ class Wizard:
         skins = [s["name"] for s in wall["skins"]]
         self.choice(self.row(self.form, "Sits on the wall's"), plate_skin(wall, plate.get("skin"))["name"], skins,
                     lambda v: self.pick(plate, "skin", v), width=18).pack(side="right")
-        self.entry(self.row(self.form, "Width (mm)"), f"{plate['width'] * 1000:g}", lambda v: self.set(plate, "width", v)).pack(side="right")
+        self.check(self.form, "Match the width of the layer it sits on", plate.get("match", True),
+                   lambda v: self.pick(plate, "match", v)).pack(anchor="w", pady=(2, 4))
+        if plate.get("match", True):
+            self.label(self.row(self.form, "Width (mm)"), f"{plate_width(st, wall) * 1000:g}, as the {plate_skin(wall, plate.get('skin'))['name'].lower()}").pack(side="right")
+        else:
+            self.entry(self.row(self.form, "Width (mm)"), f"{plate['width'] * 1000:g}", lambda v: self.set(plate, "width", v)).pack(side="right")
+        bare = [k for k in plate_keys(st) if (st.get("walls") or {}).get(k, {}).get("structural") is False]
+        if bare:
+            self.label(self.form, f"{len(bare)} of the walls under the eaves {'is' if len(bare) == 1 else 'are'} not structural in Lapin "
+                       "(a partition, or its Structural tick cleared), so no plate is put on "
+                       f"{'it' if len(bare) == 1 else 'them'}.", fg=t["accent"], wraplength=420, justify="left").pack(anchor="w", pady=(4, 4))
         self.entry(self.row(self.form, "Depth (mm)"), f"{plate['depth'] * 1000:g}", lambda v: self.set(plate, "depth", v)).pack(side="right")
         self.label(self.form, "Notch", caps=True).pack(anchor="w", pady=(16, 4))
         names = {"third": "one third", "depth": "a depth", "seat": "a seat length"}
@@ -3200,7 +3292,7 @@ class Wizard:
             ("Insulation", (f"{(rafter['thickness'] - st['fill']['void']) * 1000:g} mm {st['fill']['material']}, "
                             f"{st['fill']['void'] * 1000:g} mm ventilated void over it") if st["fill"].get("on") else "none"),
             ("Soffit", "flat" if st["eaves"]["soffit"] == "flat" else "follows the slope"),
-            ("Wall plate", (lambda p: f"{st['plate']['width'] * 1000:g} × {st['plate']['depth'] * 1000:g} on {p['skin']}, notch {round(p['notch'] * 1000)}"
+            ("Wall plate", (lambda p: f"{round((p['h1'] - p['h0']) * 1000, 1):g} × {st['plate']['depth'] * 1000:g} on {p['skin']}, notch {round(p['notch'] * 1000)}"
                             if p else "none")(plate_of(st, edge_key(st, "eave")))),
             ("Walls to attach", str(len({w["id"] for w in (st.get("walls") or {}).values()}))),
         ]

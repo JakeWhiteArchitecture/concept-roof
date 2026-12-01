@@ -28,7 +28,7 @@ Stage 1 built **a gable roof on a rectangle**; stage 2 adds the wall plates and 
 | Each edge's overhang set by dragging the roof's dashed outline on the plan | |
 | Each layer cut plumb or square to the slope at the eaves | A slimmer build-up in the overhang (stage 3) |
 | A flat soffit: the pointed foot of the rafter zone cut off level | Mono-pitch roofs, and a hipped roof on a plain rectangle (stage 3) |
-| A wall plate under each eave, on a chosen skin, stopped at the gable walls and mitred where two eaves meet | "Back to sketch", to reshape the outline (stage 3) |
+| A wall plate under each structural eaves wall (as Lapin's Structural tick says), on a chosen skin and as wide as it unless set otherwise, stopped at the gable walls and mitred where two eaves meet | "Back to sketch", to reshape the outline (stage 3) |
 | The rafter notch: a third of the rafter zone, a depth or a seat length | A different pitch for a half hip's or a gablet's hip slope |
 | The walls cropped to the roof skin by skin, the plate's skin under the plate | Gutters |
 | Reopen a Concept Roof to change it; it is rebuilt in place | |
@@ -117,6 +117,10 @@ On a plan other than a rectangle, which edges are gables comes from the roof you
 
 Things to know:
 
+- **Any wall type works.** A wall with no layer build-up (an imported one) is taken whole, as one layer. A wall plate
+  goes only on walls Lapin takes as structural: its own **Structural** tick, else its type's, else Lapin's rule (a wall
+  is structural unless it is a partition). The plate is as wide as the layer it sits on, unless **Match the width of
+  the layer it sits on** is unticked on the Wall plate step.
 - **Install Solid Operations first** into the Python Lapin uses:
   `pip install --user git+https://github.com/JakeWhiteArchitecture/solid-operations@main`.
 - **Lapin draws the cutters' outlines in 3D** while **Drafts in 3D** is on (View settings); turn it off to hide them.
