@@ -101,7 +101,7 @@ def main() -> int:
 
     st["eaves"]["cut"][-1] = "square"      # the tiles cut square, everything under them plumb
     st["eaves"]["soffit"] = "flat"
-    roof = cr.build(st)
+    roof = cr.build(st, follow=False)
     nodes = {n["id"]: n for n in cr.snapshot()["nodes"]}
     assert ctx["sketch"] not in nodes, "the sketch should be gone"
     expected = sum(cr.layer_volume(st, i) for i in range(len(st["layers"])))  # the insulation is a share of the rafter zone's
@@ -133,7 +133,7 @@ def main() -> int:
     again, same = cr.starting_point()      # nothing is selected: the only roof in the model is the Concept Roof
     assert same == roof and again["eaves"]["soffit"] == "flat" and again["eaves"]["cut"][-1] == "square"
     again["pitch"] = 45.0
-    assert cr.build(again, same) == roof
+    assert cr.build(again, same, follow=False) == roof
     assert again["made"] == plates, "the plates should be rebuilt in place"
     after = wall_tops(ctx["walls"])
     rise = D / 2 * (math.tan(math.radians(45)) - math.tan(math.radians(35)))
@@ -146,7 +146,7 @@ def main() -> int:
 
     off, same = cr.starting_point()
     off["plate"]["on"] = False
-    cr.build(off, same)
+    cr.build(off, same, follow=False)
     left = {n["id"] for n in cr.snapshot()["nodes"]}
     assert not (set(plates.values()) & left) and off["made"] == {}, "switching the plate off should remove the plates"
     owners = {c["owner"] for c in cr.so.cutters()}
@@ -154,7 +154,7 @@ def main() -> int:
     print("plates off: removed; eaves walls now rise to", wall_tops(ctx["walls"])[0])
     off["plate"]["on"] = True
     off["pitch"] = 35.0
-    cr.build(off, same)
+    cr.build(off, same, follow=False)
     assert len(off["made"]) == 2
     block = skin_top(ctx["walls"][0], -0.05)
     print(f"the blockwork under the plate tops out at {block:.4f} (the plate's bottom: {3.0 + cr.plate_of(off, 'eave_a')['bottom']:.4f})")

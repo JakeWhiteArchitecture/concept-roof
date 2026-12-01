@@ -19,8 +19,12 @@ The file has five parts, in this order:
 Units inside the file are Lapin's own: metres and degrees. The window shows millimetres.
 """
 
+import copy
+import hashlib
 import json
+import linecache
 import math
+import pathlib
 
 import lapinbim as lapin
 
@@ -99,6 +103,8 @@ def upgrade(st: dict) -> dict:
     """Settings saved by an earlier version, brought up to date: a roof made before wall plates has none."""
     st.setdefault("plate", dict(DEFAULT_PLATE, on=False))
     st.setdefault("fill", dict(DEFAULT_FILL, on=False))  # a roof made before had no insulation in its rafter zone
+    if st.get("slopes") and not st.get("base"):  # a roof on any plan made before its ends could change
+        st["base"] = {"kinds": list(st["kinds"]), "lines": [dict(x) for x in st.get("lines") or []]}
     st.setdefault("made", {})
     return st
 
@@ -155,6 +161,8 @@ def move_layer(st: dict, i: int, up: bool) -> None:
 def check(st: dict) -> list[str]:
     """What is wrong with the settings, in plain words; an empty list when the roof can be built."""
     problems = []
+    if st.get("base") and (st.get("ends") or st.get("slopes")):
+        apply_ends(st)  # the slopes again for the ends as they are set now
     if not 5 <= st["pitch"] <= 75:
         problems.append("The pitch must be between 5° and 75°.")
     if not 0 <= st["eaves_overhang"] <= 2 or not 0 <= st["gable_overhang"] <= 2:
@@ -266,7 +274,15 @@ def stack(st: dict) -> list[tuple[float, float]]:
     return list(zip(under, plumb))
 
 
-def eave_end(st: dict, i: int, wall: dict | None = None) -> list[tuple[float, float]]:
+def overhang_of(st: dict, key: str | None, kind: str) -> float:
+    """An edge's overhang: its own (st["overhangs"], set on the plan) or the roof's for its kind."""
+    own = (st.get("overhangs") or {}).get(key) if key else None
+    if own is not None:
+        return float(own)
+    return st["eaves_overhang"] if kind == "eave" else st["gable_overhang"]
+
+
+def eave_end(st: dict, i: int, wall: dict | None = None, key: str | None = None) -> list[tuple[float, float]]:
     """A layer's end at an eave, bottom point first, as (h, z): h is measured in from the roof's outline, z up from the base level.
 
     The overhang is measured from the outer face of the wall under the eave (from the outline when there is no wall).
@@ -288,7 +304,7 @@ def eave_end(st: dict, i: int, wall: dict | None = None) -> list[tuple[float, fl
             return [(h, z_under(h)), (back, z_under(back) + plumb)]
         h -= finish  # the others run on over the wall's finish to the back of it, so nothing is left open over the mitre
         return [(h, z_under(h)), (h, z_under(h) + plumb)]
-    h = (wall["outer"] if wall else 0.0) - (st["eaves_overhang"] + proj)
+    h = (wall["outer"] if wall else 0.0) - (overhang_of(st, key, "eave") + proj)
     if st["eaves"]["cut"][i] == "square":
         return [(h, z_under(h)), (h - thickness * sin, z_under(h) + thickness * cos)]
     top = (h, z_under(h) + plumb)
@@ -338,6 +354,8 @@ def plate_of(st: dict, key: str) -> dict | None:
     wall = (st.get("walls") or {}).get(key)
     if not plate["on"] or not wall or not wall.get("skins"):
         return None
+    if key.startswith("e") and key[1:].isdigit() and st["kinds"][int(key[1:])] != "eave":
+        return None  # a gable carries no plate
     rad = math.radians(st["pitch"])
     skin = plate_skin(wall, plate.get("skin"))
     h0 = (skin["h0"] + skin["h1"]) / 2 - plate["width"] / 2
@@ -813,13 +831,13 @@ def _meet(p1, d1, p2, d2) -> tuple[float, float] | None:
     return (p1[0] + t * d1[0], p1[1] + t * d1[1])
 
 
-def gable_reach(st: dict, i: int, wall: dict | None) -> float:
+def gable_reach(st: dict, i: int, wall: dict | None, key: str | None = None) -> float:
     """Where a layer ends at a gable, measured in from the gable's outline: the overhang past the wall's outer face,
     or, for a layer under the rafter zone, stopped at the wall's inner face."""
     proj = st["gable"]["proj"][i]
     if i < st["rafter"]:
         return (wall["inner"] if wall else 0.0) - proj
-    return (wall["outer"] if wall else 0.0) - (st["gable_overhang"] + proj)
+    return (wall["outer"] if wall else 0.0) - (overhang_of(st, key, "gable") + proj)
 
 
 def slope_regions(st: dict, slope: dict, i: int, h_out: float, reach=None) -> list[list]:
@@ -830,10 +848,11 @@ def slope_regions(st: dict, slope: dict, i: int, h_out: float, reach=None) -> li
     for loop in slope["loops"]:
         lines = []
         for e in loop:
-            if e["kind"] in ("eave", "verge"):
+            if e["kind"] in ("eave", "verge", "raised"):
                 o, d, m = edge_frame(st, e["edge"])
-                wall = walls.get(f"e{e['edge']}")
-                h = h_out if e["kind"] == "eave" else (reach(wall) if reach else gable_reach(st, i, wall))
+                key = f"e{e['edge']}"
+                wall = walls.get(key)
+                h = h_out if e["kind"] == "eave" else (reach(wall) if reach else gable_reach(st, i, wall, key))
                 lines.append(((o[0] + m[0] * h, o[1] + m[1] * h), d, True))
             else:
                 a, b = e["a"], e["b"]
@@ -853,11 +872,17 @@ def slope_regions(st: dict, slope: dict, i: int, h_out: float, reach=None) -> li
     return out
 
 
-def slope_section(st: dict, i: int, key: str, h_far: float, notch: str = "cut") -> list[tuple[float, float]]:
-    """A layer of one slope cut across its eave, as (h, z): from its end at the eave to h_far, past the slope's top."""
+def slope_section(st: dict, i: int, key: str, h_far: float, notch: str = "cut", raised: bool = False) -> list[tuple[float, float]]:
+    """A layer of one slope cut across its eave, as (h, z): from its end at the eave to h_far, past the slope's top.
+
+    raised: a half hip's hip slope, which has no eave detail of its own: a plain band from well outside its edge (its
+    plan stops it there, cut upright)."""
     tan = math.tan(math.radians(st["pitch"]))
     under, plumb = stack(st)[i]
-    end = eave_end(st, i, (st.get("walls") or {}).get(key))
+    if raised:
+        h0 = -3.0
+        return [(h0, h0 * tan + under), (h_far, h_far * tan + under), (h_far, h_far * tan + under + plumb), (h0, h0 * tan + under + plumb)]
+    end = eave_end(st, i, (st.get("walls") or {}).get(key), key)
     bottom = []
     if i == st["rafter"]:
         cut = notch_points(st, key)
@@ -973,20 +998,21 @@ def slope_layer_faces(st: dict, slope: dict, i: int, fill: bool = False) -> list
     """
     k = slope["eave"]
     key = f"e{k}"
+    up = slope.get("raised")
     frame = edge_frame(st, k)
-    end = eave_end(st, i, (st.get("walls") or {}).get(key))
+    end = eave_end(st, i, (st.get("walls") or {}).get(key), key)
     h_out = min(h for h, _ in end) - 0.05
     regions = slope_regions(st, slope, i, h_out, reach=(lambda wall: wall["inner"] if wall else 0.0) if fill else None)
     if not regions:
         return []
     h_far = max(h_of(frame, p) for r in regions for p in r) + 0.1
-    z0 = st["base_z"]
+    z0 = st["base_z"] + (up or 0.0)
 
     def section(notch: str) -> list:
-        whole = slope_section(st, i, key, h_far, notch=notch)
+        whole = slope_section(st, i, key, h_far, notch=notch, raised=up is not None)
         return fill_cut(st, key, whole) if fill else whole
 
-    plate = plate_of(st, key) if i == st["rafter"] else None
+    plate = plate_of(st, key) if i == st["rafter"] and up is None else None
     if not plate or fill:
         # The insulation stops at the gable walls' inner faces, where the plates stop too: it lies over them all along.
         part = section("cut" if plate else "line")
@@ -1033,12 +1059,26 @@ def slope_layer_faces(st: dict, slope: dict, i: int, fill: bool = False) -> list
     return [f for f in faces if f]
 
 
-def plan_layer_faces(st: dict, i: int) -> list[dict]:
-    """Layer i over the whole roof as one closed solid: every slope's share, the faces they share taken out."""
-    faces = []
+def plan_layer_shells(st: dict, i: int) -> list[list[dict]]:
+    """Layer i over the whole roof as closed solids: every slope rising from an eave in one, the faces they share taken
+    out; a half hip's raised hip slope a solid of its own beside it (the plates' notches break the slopes' faces along
+    its hips where its own run whole, so the two would not close as one)."""
+    faces, shells = [], []
     for slope in st["slopes"]:
-        faces += slope_layer_faces(st, slope, i)
-    return cancel(weld(faces))
+        if slope.get("raised") is not None:
+            for loop in slope["loops"]:
+                shell = weld(slope_layer_faces(st, dict(slope, loops=[loop]), i))
+                if shell:
+                    shells.append(shell)
+        else:
+            faces += slope_layer_faces(st, slope, i)
+    whole = cancel(weld(faces))
+    return ([whole] if whole else []) + shells
+
+
+def plan_layer_faces(st: dict, i: int) -> list[dict]:
+    """Every face of layer i, all its solids together."""
+    return [face for shell in plan_layer_shells(st, i) for face in shell]
 
 
 def plan_fill_shells(st: dict) -> list[list[dict]]:
@@ -1051,7 +1091,7 @@ def plan_fill_shells(st: dict) -> list[list[dict]]:
     shells = []
     for slope in plan["slopes"]:
         for loop in slope["loops"]:  # and a piece of a slope that only touches another at a point, alone
-            shells.append(weld(slope_layer_faces(plan, {"eave": slope["eave"], "loops": [loop]}, plan["rafter"], fill=True)))
+            shells.append(weld(slope_layer_faces(plan, dict(slope, loops=[loop]), plan["rafter"], fill=True)))
     return [shell for shell in shells if shell]
 
 
@@ -1063,23 +1103,24 @@ def rafter_shells(st: dict) -> list[list[dict]]:
     shells = []
     for slope in plan["slopes"]:
         for loop in slope["loops"]:
-            shells += _rafter_pieces(plan, {"eave": slope["eave"], "loops": [loop]})
+            shells += _rafter_pieces(plan, dict(slope, loops=[loop]))
     return [shell for shell in shells if shell]
 
 
 def _rafter_pieces(st: dict, slope: dict) -> list[list[dict]]:
     i, k = st["rafter"], slope["eave"]
     key = f"e{k}"
+    up = slope.get("raised")
     walls = st.get("walls") or {}
     frame = edge_frame(st, k)
-    end = eave_end(st, i, walls.get(key))
+    end = eave_end(st, i, walls.get(key), key)
     regions = slope_regions(st, slope, i, min(h for h, _ in end) - 0.05)
     if not regions:
         return []
     h_far = max(h_of(frame, p) for r in regions for p in r) + 0.1
-    z0 = st["base_z"]
+    z0 = st["base_z"] + (up or 0.0)
     inside, strips = list(regions), []  # inside the gable walls' inner faces (where the insulation is), and beyond them
-    for e in (e for loop in slope["loops"] for e in loop if e["kind"] == "verge"):
+    for e in (e for loop in slope["loops"] for e in loop if e["kind"] in ("verge", "raised")):
         gf = edge_frame(st, e["edge"])
         wall = walls.get(f"e{e['edge']}")
         reach = wall["inner"] if wall else 0.0
@@ -1087,7 +1128,8 @@ def _rafter_pieces(st: dict, slope: dict) -> list[list[dict]]:
         along = (my, -mx)  # down the line with its inside on the left
         strips += clip_half(inside, lambda p, gf=gf, reach=reach: reach - h_of(gf, p), (-along[0], -along[1]))
         inside = clip_half(inside, lambda p, gf=gf, reach=reach: h_of(gf, p) - reach, along)
-    whole = slope_section(st, i, key, h_far, "cut" if plate_of(st, key) else "line")
+    plate = plate_of(st, key) if up is None else None
+    whole = slope_section(st, i, key, h_far, "cut" if plate else "line", raised=up is not None)
     rad = math.radians(st["pitch"])
     under, _ = stack(st)[i]
     top = under + (st["layers"][i]["thickness"] - st["fill"]["void"]) / math.cos(rad)
@@ -1097,7 +1139,7 @@ def _rafter_pieces(st: dict, slope: dict) -> list[list[dict]]:
     void = _clip(_sh(whole, stop, True), lambda h, z: z - (h * tan + top))     # over the insulation
     shells = [weld(sweep(part, inside, frame, z0)) for part in (outside, void) if len(part) >= 3 and inside]
     if strips:
-        shells.append(weld(sweep(slope_section(st, i, key, h_far, "line"), strips, frame, z0)))
+        shells.append(weld(sweep(slope_section(st, i, key, h_far, "line", raised=up is not None), strips, frame, z0)))
     return shells
 
 
@@ -1135,16 +1177,22 @@ def plan_ridge_height(st: dict) -> float:
     top = 0.0
     for slope in st["slopes"]:
         frame = edge_frame(st, slope["eave"])
+        up = slope.get("raised") or 0.0
         for e in (e for loop in slope["loops"] for e in loop if e["kind"] == "line"):
-            top = max(top, h_of(frame, e["a"]) * tan, h_of(frame, e["b"]) * tan)
+            top = max(top, up + h_of(frame, e["a"]) * tan, up + h_of(frame, e["b"]) * tan)
     return top
 
 
-def slopes_from_lines(outline: list, kinds: list[str], eaves: list, lines: list[dict]) -> list[dict]:
+def slopes_from_lines(outline: list, kinds: list[str], eaves: list, lines: list[dict], runs: dict | None = None,
+                      raised: dict | None = None) -> list[dict]:
     """Lapin's roof, as its preview gives it (the eaves' outline and the ridges, hips and valleys), cut into slopes.
 
     Each slope: the outline edge it rises from ("eave") and its boundary loops, anticlockwise, each edge an eave or a
     gable ("verge") of the outline, or a ridge, hip or valley ("line") between two fixed points.
+
+    runs: {k: [(point, kind), ...]}, outline edge k in stretches of their own kinds from each point on (a half hip's
+    gable: verge, "raised", verge); raised: {k: z}, how high a raised eave on edge k is (a half hip's hip slope, which
+    rises from the top of its gable).
     """
     n = len(eaves)
     pts: list = []
@@ -1158,9 +1206,15 @@ def slopes_from_lines(outline: list, kinds: list[str], eaves: list, lines: list[
 
     segments = []  # (a, b, data)
     for k in range(n):
-        segments.append((vid(eaves[k]), vid(eaves[(k + 1) % n]), ("eave" if kinds[k] == "eave" else "verge", k)))
+        base = "eave" if kinds[k] == "eave" else "verge"
+        if runs and k in runs:
+            stops = [(eaves[k], base)] + list(runs[k]) + [(eaves[(k + 1) % n], None)]
+            for (pa, kind), (pb, _) in zip(stops, stops[1:]):
+                segments.append((vid(pa), vid(pb), (kind, k)))
+        else:
+            segments.append((vid(eaves[k]), vid(eaves[(k + 1) % n]), (base, k)))
     for line in lines:
-        if line.get("kind") in ("ridge", "hip", "valley"):
+        if line.get("kind") in ("ridge", "hip", "valley", "gablet"):
             a, b = vid(line["a"]), vid(line["b"])
             if a != b:
                 segments.append((a, b, ("line", line["kind"])))
@@ -1208,14 +1262,22 @@ def slopes_from_lines(outline: list, kinds: list[str], eaves: list, lines: list[
                     elif not edges or edges[-1].get("edge") != data[1] or edges[-1]["kind"] != data[0]:
                         edges.append({"kind": data[0], "edge": data[1]})
                 eave = next((e["edge"] for e in edges if e["kind"] == "eave"), None)
-                if eave is None:
+                if eave is None:  # a half hip's hip slope: it rises from its raised eave
+                    up = next((e["edge"] for e in edges if e["kind"] == "raised"), None)
+                    if up is not None:
+                        slopes.setdefault(("raised", up), []).append(edges)
                     continue
                 slopes.setdefault(eave, []).append(edges)
     # A slope with two eave edges in a line (the main roof of a T, either side of the wing) is one slope.
     merged = []
     for eave, loops in slopes.items():
+        if isinstance(eave, tuple):
+            merged.append({"eave": eave[1], "raised": float((raised or {}).get(eave[1], 0.0)), "loops": loops})
+            continue
         c, d = outline[eave], outline[(eave + 1) % len(outline)]
         for other in merged:
+            if other.get("raised") is not None:
+                continue
             a, b = outline[other["eave"]], outline[(other["eave"] + 1) % len(outline)]
             dx, dy = b[0] - a[0], b[1] - a[1]
             size = math.hypot(dx, dy)
@@ -1239,6 +1301,169 @@ def _pieces(loop: list) -> list[list]:
                 path = path[:j]
                 break
     return [p for p in out if len(p) >= 3]
+
+
+# ---------------------------------------------------------------------------
+# 2c. The ends of a building: gable, hip, half hip or gablet
+# ---------------------------------------------------------------------------
+#
+# An end is an edge of the outline with an eave either side meeting it at right angles, where a ridge stops: at a
+# gable, or where the two hips from its corners meet. (The hips at the corners of an L are not ends.) Each end can be:
+#   gable    the ridge runs out to the gable
+#   hip      the end slopes up from an eave, its hips meeting the ridge
+#   half     a half hip: a gable up to a height, a hip slope above it (its eave raised to that height)
+#   gablet   a hip up to a height, a small gable above it
+# With one pitch everywhere the hips run at 45° on plan, so the whole end follows from the edge and the height.
+
+END_FORMS = {"gable": "Gable", "hip": "Hip", "half": "Half hip", "gablet": "Gablet"}
+
+
+def topology_outline(st: dict, kinds: list[str]) -> list:
+    """The roof's edge as Lapin's own roof draws it (the outline pushed out by the roof's eaves and gable overhangs):
+    the points the slopes' boundaries are found from. Their own overhangs move the edges later, layer by layer."""
+    n = len(st["outline"])
+    lines = []
+    for k in range(n):
+        o, d, m = edge_frame(st, k)
+        h = -(st["eaves_overhang"] if kinds[k] == "eave" else st["gable_overhang"])
+        lines.append(((o[0] + m[0] * h, o[1] + m[1] * h), d))
+    return [_meet(*lines[k - 1], *lines[k]) for k in range(n)]
+
+
+def _near(p, q, tol: float = 1e-4) -> bool:
+    return abs(p[0] - q[0]) < tol and abs(p[1] - q[1]) < tol
+
+
+def find_ends(st: dict) -> dict:
+    """The roof's ends, from its first slopes (st["base"]): {key: {"edge", "form", "ridge": (line, end), "hips"}}."""
+    base = st.get("base") or {}
+    kinds, lines = base.get("kinds") or st["kinds"], base.get("lines") or []
+    outline = st["outline"]
+    n = len(outline)
+    poly = topology_outline(st, kinds)
+    ends = {}
+    for k in range(n):
+        if kinds[(k - 1) % n] != "eave" or kinds[(k + 1) % n] != "eave":
+            continue
+        _, d, m = edge_frame(st, k)
+        _, d_prev, _ = edge_frame(st, (k - 1) % n)
+        _, d_next, _ = edge_frame(st, (k + 1) % n)
+        if not (_near(d_next, m, 1e-3) and _near(d_prev, (-m[0], -m[1]), 1e-3)):
+            continue  # not square at both corners, turning in
+        o1, o2 = outline[k], outline[(k + 1) % n]
+        w = math.dist(o1, o2)
+        ridge_end = ((o1[0] + o2[0]) / 2 + m[0] * w / 2, (o1[1] + o2[1]) / 2 + m[1] * w / 2)
+        c1, c2 = poly[k], poly[(k + 1) % n]
+        found = None
+        if kinds[k] != "eave":  # a gable: a ridge stops on it
+            for j, line in enumerate(lines):
+                if line["kind"] != "ridge":
+                    continue
+                for end in ("a", "b"):
+                    q = line[end]
+                    other = line["b" if end == "a" else "a"]
+                    on = abs(h_of(edge_frame(st, k), q) - h_of(edge_frame(st, k), c1)) < 1e-4
+                    along = abs((other[0] - q[0]) * d[0] + (other[1] - q[1]) * d[1]) < 1e-4 * max(1.0, math.dist(q, other))
+                    if on and along:
+                        found = {"ridge": (j, end), "hips": []}
+        else:  # a hip: two hips from its corners meet where a ridge stops
+            hips = [j for j, line in enumerate(lines) if line["kind"] == "hip"
+                    and any(_near(line[e1], c) and _near(line[e2], ridge_end) for c in (c1, c2) for e1, e2 in (("a", "b"), ("b", "a")))]
+            ridge = next(((j, end) for j, line in enumerate(lines) if line["kind"] == "ridge" for end in ("a", "b")
+                          if _near(line[end], ridge_end)), None)
+            if len(hips) == 2 and ridge:
+                found = {"ridge": ridge, "hips": hips}
+        if found:
+            ends[f"e{k}"] = dict(found, edge=k, form="gable" if kinds[k] != "eave" else "hip", width=w)
+    return ends
+
+
+def roof_ends(st: dict) -> dict:
+    """The roof's ends, also for a gable roof on a rectangle (found on a copy made a roof on any plan)."""
+    if is_plan(st):
+        return find_ends(st) if st.get("base") else {}
+    plan = copy.deepcopy(st)
+    to_plan(plan)
+    return find_ends(plan)
+
+
+def end_height_default(st: dict, width: float) -> float:
+    """Where a half hip's gable or a gablet's hip stops, above the eaves: two thirds of the way up to the ridge."""
+    return round(width / 2 * math.tan(math.radians(st["pitch"])) * 2 / 3, 3)
+
+
+def apply_ends(st: dict) -> None:
+    """The slopes again from the roof's first slopes (st["base"]) and the form chosen for each end (st["ends"])."""
+    base = st["base"]
+    outline, n = st["outline"], len(st["outline"])
+    found = find_ends(st)
+    chosen = st.get("ends") or {}
+    kinds = list(base["kinds"])
+    for key, end in found.items():
+        form = (chosen.get(key) or {}).get("form", end["form"])
+        kinds[end["edge"]] = "eave" if form in ("hip", "gablet") else "gable"
+    poly = topology_outline(st, kinds)
+    lines = [dict(line) for line in base["lines"] if line["kind"] in ("ridge", "hip", "valley")]
+    drop, runs, raised, extra = set(), {}, {}, []
+    tan = math.tan(math.radians(st["pitch"]))
+    for key, end in found.items():
+        k = end["edge"]
+        own = chosen.get(key) or {}
+        form = own.get("form", end["form"])
+        o1, o2 = outline[k], outline[(k + 1) % n]
+        _, d, m = edge_frame(st, k)
+        a = end["width"] / 2
+        mid = ((o1[0] + o2[0]) / 2, (o1[1] + o2[1]) / 2)
+        ridge_end = (mid[0] + m[0] * a, mid[1] + m[1] * a)
+        c1, c2 = poly[k], poly[(k + 1) % n]
+        drop.update(end["hips"])
+        j, which = end["ridge"]
+        height = float(own.get("height") or end_height_default(st, end["width"]))
+        if form == "gable":
+            h = h_of(edge_frame(st, k), c1)
+            new_end = (mid[0] + m[0] * h, mid[1] + m[1] * h)
+        elif form == "hip":
+            new_end = ridge_end
+            extra += [{"kind": "hip", "a": list(c1), "b": list(ridge_end)}, {"kind": "hip", "a": list(c2), "b": list(ridge_end)}]
+        elif form == "half":
+            depth = min(max(height / tan, 0.05), a - 0.05)
+            top = (ridge_end[0] - m[0] * depth, ridge_end[1] - m[1] * depth)
+            feet = [_meet(top, (o[0] - ridge_end[0], o[1] - ridge_end[1]), c1, (c2[0] - c1[0], c2[1] - c1[1])) for o in (o1, o2)]
+            runs[k] = [(feet[0], "raised"), (feet[1], "verge")]
+            raised[k] = depth * tan
+            new_end = top
+            extra += [{"kind": "hip", "a": list(feet[0]), "b": list(top)}, {"kind": "hip", "a": list(feet[1]), "b": list(top)}]
+        else:  # gablet
+            depth = min(max(height / tan, 0.05), a - 0.05)
+            t1 = (o1[0] + (ridge_end[0] - o1[0]) * depth / a, o1[1] + (ridge_end[1] - o1[1]) * depth / a)
+            t2 = (o2[0] + (ridge_end[0] - o2[0]) * depth / a, o2[1] + (ridge_end[1] - o2[1]) * depth / a)
+            new_end = (mid[0] + m[0] * depth, mid[1] + m[1] * depth)
+            extra += [{"kind": "hip", "a": list(c1), "b": list(t1)}, {"kind": "hip", "a": list(c2), "b": list(t2)},
+                      {"kind": "gablet", "a": list(t1), "b": list(new_end)}, {"kind": "gablet", "a": list(new_end), "b": list(t2)}]
+        lines[j][which] = list(new_end)
+    lines = [line for j, line in enumerate(lines) if j not in drop] + extra
+    st["kinds"] = kinds
+    st["lines"] = lines
+    st["slopes"] = slopes_from_lines(outline, kinds, poly, lines, runs, raised)
+
+
+def to_plan(st: dict) -> None:
+    """A gable roof on a rectangle made a roof on any plan (its walls and plates keyed by edge), so its ends and its
+    edges' overhangs can be set one by one."""
+    if is_plan(st):
+        return
+    frame = frame_of(st)
+    e = frame["first_eave"]
+    kinds = list(st["kinds"])
+    poly = topology_outline(st, kinds)
+    ga, gb = (e + 3) % 4, (e + 1) % 4
+    mid_a = [(poly[ga][j] + poly[(ga + 1) % 4][j]) / 2 for j in (0, 1)]
+    mid_b = [(poly[gb][j] + poly[(gb + 1) % 4][j]) / 2 for j in (0, 1)]
+    keys = {"eave_a": e, "gable_b": (e + 1) % 4, "eave_b": (e + 2) % 4, "gable_a": (e + 3) % 4}
+    st["walls"] = {f"e{keys[key]}": wall for key, wall in (st.get("walls") or {}).items()}
+    st["made"] = {f"e{keys[key]}": made for key, made in (st.get("made") or {}).items() if key in keys}
+    st["base"] = {"kinds": kinds, "lines": [{"kind": "ridge", "a": mid_a, "b": mid_b}]}
+    apply_ends(st)
 
 
 # ---------------------------------------------------------------------------
@@ -1392,6 +1617,7 @@ def sketch_settings(sketch_id: str, wall_ids: list[str] | None = None) -> dict:
         st["slopes"] = slopes_from_lines(st["outline"], st["kinds"], preview.get("eaves") or [], preview.get("lines") or [])
         st["lines"] = [{"kind": x["kind"], "a": x["a"], "b": x["b"]} for x in preview.get("lines") or []
                        if x.get("kind") in ("ridge", "hip", "valley")]
+        st["base"] = {"kinds": list(st["kinds"]), "lines": [dict(x) for x in st["lines"]]}  # as Lapin's roof gave them
         if not st["slopes"]:
             raise ConceptRoofError("Lapin's roof gave no slopes for this outline.")
     type_id = next((r["relating"] for r in snap["relations"] if r["class"] == "IfcRelDefinesByType" and sketch_id in r["related"]), None)
@@ -1423,8 +1649,8 @@ def roof_parts(st: dict, colors: dict[str, str] | None = None) -> list[dict]:
     colors = colors or {}
     parts = []
     for i, layer in enumerate(st["layers"]):
-        faces = plan_layer_faces(st, i) if frame is None else layer_faces(st, i, frame)
-        part = {"name": layer["name"], "color": layer_color(layer, colors), "faces": faces}
+        shells = plan_layer_shells(st, i) if frame is None else [layer_faces(st, i, frame)]
+        part = {"name": layer["name"], "color": layer_color(layer, colors), "faces": shells[0] if shells else []}
         if layer.get("material"):
             part["material"] = layer["material"]
         if i == st["rafter"] and (st.get("fill") or {}).get("on"):
@@ -1437,7 +1663,7 @@ def roof_parts(st: dict, colors: dict[str, str] | None = None) -> list[dict]:
                 parts.append({"name": fill["name"], "color": colors.get(fill["material"]) or ROLE_COLORS["insulation"],
                               "material": fill["material"], "faces": shell})
             continue
-        parts.append(part)
+        parts += [dict(part, faces=shell) for shell in shells]
     return parts
 
 
@@ -1465,8 +1691,11 @@ def own_materials(st: dict, snap: dict) -> bool:
     return changed
 
 
-def build(st: dict, roof_id: str | None = None) -> str:
-    """Build the roof from its settings, or rebuild `roof_id` in place. Returns the roof's id."""
+def build(st: dict, roof_id: str | None = None, follow: bool = True) -> str:
+    """Build the roof from its settings, or rebuild `roof_id` in place. Returns the roof's id.
+
+    The roof's edge is drawn on its storey's plan as a dashed outline; with `follow`, Lapin is set to build the roof
+    again whenever that outline is edited (a project script, run by a watch on the outlines)."""
     problems = check(st)
     if problems:
         raise ConceptRoofError(" ".join(problems))
@@ -1508,6 +1737,10 @@ def build(st: dict, roof_id: str | None = None) -> str:
                 lapin.element.delete(ids=[old])
             plates.pop(key, None)
 
+    try:
+        draw_overhangs(st)
+    except Exception as e:  # noqa: BLE001 - an edition without drafting: the roof is built all the same
+        print(f"Concept Roof: the overhang outline could not be drawn on the plan ({e}).")
     stored = {k: v for k, v in st.items() if k != "sketch"}
     lapin.element.set_param(id=roof_id, name="Settings", pset=PSET, kind="text", value=json.dumps(stored))
     if st.get("sketch"):
@@ -1515,6 +1748,8 @@ def build(st: dict, roof_id: str | None = None) -> str:
         # them past the new roof's underside (which is at the same height) to the next surface up.
         lapin.element.delete(ids=[st["sketch"]])
     fit_walls(st, roof_id)
+    if follow:
+        install_follow()
     return roof_id
 
 
@@ -1546,6 +1781,144 @@ def fit_walls(st: dict, roof_id: str) -> None:
         base = storeys.get(lapin.model[wall].storey, 0.0) + float(attrs.get("baseOffset") or 0)
         lapin.element.update(id=wall, attrs={"height": round(top - base, 4)})
     so.above(walls, [roof_id] + list((st.get("made") or {}).values()))
+
+
+# ---------------------------------------------------------------------------
+# 3b. The overhangs on the plan
+# ---------------------------------------------------------------------------
+#
+# Each Concept Roof draws its edge on its storey's plan: a dashed outline on a layer of its own, each side at that
+# edge's overhang. Move a side (or a corner) with Lapin's grips, and the roof is built again with those overhangs:
+# a project script of Concept Roof's own, which Lapin runs again whenever one of the outlines changes.
+
+OVERHANG_LAYER = "CONCEPT ROOF OVERHANGS"
+FOLLOW_SCRIPT = "concept_roof_follow.py"
+
+
+def overhang_outline(st: dict) -> list[tuple[float, float]]:
+    """The roof's edge on plan, a point for each corner of its outline: corner k starts edge k."""
+    plan = as_plan(st)
+    n = len(plan["outline"])
+    lines = []
+    for k in range(n):
+        o, d, m = edge_frame(plan, k)
+        key = f"e{k}"
+        wall = (plan.get("walls") or {}).get(key)
+        h = (wall["outer"] if wall else 0.0) - overhang_of(plan, key, plan["kinds"][k])
+        lines.append(((o[0] + m[0] * h, o[1] + m[1] * h), d))
+    return [tuple(round(c, 6) for c in _meet(*lines[k - 1], *lines[k])) for k in range(n)]
+
+
+def draw_overhangs(st: dict) -> None:
+    """Draw (or move) the roof's dashed outline on its storey's plan."""
+    pts = [list(p) for p in overhang_outline(st)]
+    try:
+        lapin.drafting.set_layer(name=OVERHANG_LAYER, color="#e07a4f", line_type="dashed")
+    except Exception:  # noqa: BLE001 - a layer of this name already set up by the user: theirs stays
+        pass
+    shape = {"type": "polyline", "pts": pts, "closed": True}
+    draft = st.get("overhang_draft")
+    standing = draft and any(n["id"] == draft for n in snapshot()["nodes"])
+    if standing:
+        lapin.drafting.update_draft(id=draft, shape=shape)
+    else:
+        st["overhang_draft"] = plain(lapin.drafting.draw(view_id="plan:" + st["storey"], layer=OVERHANG_LAYER, shape=shape))["ids"][0]
+    st["overhang_pts"] = pts
+
+
+def overhangs_from(st: dict, pts: list) -> bool:
+    """Each edge's overhang from the outline as the user left it: how far out its side lies (the mean of its two ends,
+    so a corner dragged on its own moves both its sides). Returns whether anything changed."""
+    plan = st
+    n = len(plan["outline"])
+    if len(pts) != n:
+        return False
+    changed = False
+    own = plan.setdefault("overhangs", {})
+    for k in range(n):
+        frame = edge_frame(plan, k)
+        key = f"e{k}"
+        wall = (plan.get("walls") or {}).get(key)
+        h = (h_of(frame, pts[k]) + h_of(frame, pts[(k + 1) % n])) / 2
+        value = round(min(max((wall["outer"] if wall else 0.0) - h, 0.0), 2.0), 4)
+        if abs(value - overhang_of(plan, key, plan["kinds"][k])) > 0.0005:
+            own[key] = value
+            changed = True
+    return changed
+
+
+def own_source() -> str | None:
+    """This file's code: from the file, or, run from Lapin's Script panel, from the copy Python keeps of it."""
+    try:
+        return pathlib.Path(__file__).read_text(encoding="utf-8")  # noqa: F821 - not defined when run from the panel
+    except Exception:  # noqa: BLE001
+        pass
+    for entry in list(linecache.cache.values()):
+        lines = entry[2] if len(entry) > 2 else None
+        if lines and any(line.startswith("def concept_roof_tool(") for line in lines):
+            return "".join(lines)
+    return None
+
+
+def concept_roofs(snap: dict | None = None) -> list[tuple[str, dict]]:
+    """Every Concept Roof in the model, with its settings."""
+    snap = snap or snapshot()
+    out = []
+    for node in snap["nodes"]:
+        if node["type"] == "IfcRoof":
+            attrs = plain(lapin.model[node["id"]].attrs)
+            if is_concept_roof(attrs) and (st := stored_settings(attrs)):
+                out.append((node["id"], upgrade(st)))
+    return out
+
+
+def install_follow() -> None:
+    """Save Concept Roof as a project script and have Lapin run it again when an overhang outline changes."""
+    code = own_source()
+    if not code:
+        print("Concept Roof: editing the overhangs on the plan needs this tool's own code, which could not be read here.")
+        return
+    full = 'CONCEPT_ROOF_MODE = "follow"\n' + code
+    try:
+        listed = plain(lapin.query("scripting.list", {})) or []
+        listed = listed.get("scripts", listed) if isinstance(listed, dict) else listed
+        had = next((x for x in listed if isinstance(x, dict) and x.get("name") == FOLLOW_SCRIPT), None)
+        if had is None or had.get("sha256") != hashlib.sha256(full.encode("utf-8")).hexdigest():
+            args = {"name": FOLLOW_SCRIPT, "code": full, "description": "Concept Roof: builds a roof again when its overhang outline is edited on the plan."}
+            if had:
+                args["id"] = had["id"]
+            lapin.scripting.save(**args)
+        try:
+            lapin.call("script.trust", {"sha256": hashlib.sha256(full.encode("utf-8")).hexdigest()})
+        except Exception:  # noqa: BLE001 - a guest, or an older Lapin: Lapin asks the user before its first run instead
+            pass
+        drafts = [st["overhang_draft"] for _, st in concept_roofs() if st.get("overhang_draft")]
+        lapin.scripting.watch(name=FOLLOW_SCRIPT, ids=drafts)
+    except Exception as e:  # noqa: BLE001
+        print(f"Concept Roof: Lapin could not be set to follow the overhang outlines ({e}).")
+
+
+def follow() -> None:
+    """Build again every Concept Roof whose overhang outline was edited on the plan."""
+    snap = snapshot()
+    standing = {n["id"] for n in snap["nodes"]}
+    for roof_id, st in concept_roofs(snap):
+        draft = st.get("overhang_draft")
+        if not draft or draft not in standing:
+            continue
+        shape = plain(lapin.model[draft].attrs).get("shape") or {}
+        pts = [tuple(p) for p in shape.get("pts") or []]
+        drawn = [tuple(p) for p in st.get("overhang_pts") or []]
+        if len(pts) == len(drawn) and all(abs(a[0] - b[0]) < 1e-5 and abs(a[1] - b[1]) < 1e-5 for a, b in zip(pts, drawn)):
+            continue
+        if len(pts) != len(st["outline"]):
+            print("Concept Roof: an overhang outline keeps one corner for each corner of the roof; it is drawn again as it was.")
+            build(st, roof_id, follow=False)
+            continue
+        to_plan(st)
+        overhangs_from(st, pts)
+        build(st, roof_id, follow=False)
+        print(f"Concept Roof: {roof_id} built again with its overhangs from the plan.")
 
 
 def starting_point() -> tuple[dict, str | None]:
@@ -1663,6 +2036,9 @@ def draw_plan(canvas, st: dict, theme: dict) -> list[tuple[int, tuple[float, flo
                 canvas.create_text(px + ix * 54, py - iy * 54, text=f"{st['pitch']:g}°", fill=theme["ink"], font=("TkDefaultFont", 9))
         else:
             canvas.create_text(px + ix * 22, py - iy * 22, text="G", fill=theme["ink"], font=("TkDefaultFont", 11, "bold"))
+        form = ((st.get("ends") or {}).get(f"e{k}") or {}).get("form")
+        if form in ("half", "gablet"):
+            canvas.create_text(px - ix * 16, py + iy * 16, text="½H" if form == "half" else "Gt", fill=theme["accent"], font=("TkDefaultFont", 9, "bold"))
         edges.append((k, fit.xy(*a), fit.xy(*b)))
     return edges
 
@@ -1984,9 +2360,10 @@ class Wizard:
 
     def step_roof(self) -> None:
         st = self.st
-        self.label(self.form, "Read from the roof you drew. " + ("Its ridges, hips and valleys come from Lapin's roof; to make an edge a gable, "
-                   "change it on the roof you drew and run the tool again." if is_plan(st) else
-                   "Click an edge on the plan to switch it between pitched (an eave) and gable."),
+        self.label(self.form, "Read from the roof you drew. " + ("Its ridges, hips and valleys come from Lapin's roof; each end of the "
+                   "building below can be a gable, a hip, a half hip or a gablet." if is_plan(st) else
+                   "Click an edge on the plan to switch it between pitched (an eave) and gable, or set its ends below.") +
+                   " After Apply, each edge's overhang can be moved on the plan: drag the dashed outline.",
                    quiet=True, wraplength=420, justify="left").pack(anchor="w", pady=(0, 10))
         self.entry(self.row(self.form, "Pitch (°)"), f"{st['pitch']:g}", lambda v: self.set(st, "pitch", v, 1.0)).pack(side="right")
         self.entry(self.row(self.form, "Eaves overhang (mm)"), f"{st['eaves_overhang'] * 1000:g}", lambda v: self.set(st, "eaves_overhang", v)).pack(side="right")
@@ -1997,9 +2374,47 @@ class Wizard:
                    "An overhang is measured from the outer face of the wall under it, or from the drawn outline where there is no wall.",
                    quiet=True, wraplength=420, justify="left").pack(anchor="w", pady=(14, 0))
         self.button(self.form, "Use the walls selected in Lapin", self.use_selected_walls).pack(anchor="w", pady=(10, 0))
+        ends = roof_ends(st)
+        if ends:
+            self.label(self.form, "Ends", caps=True).pack(anchor="w", pady=(14, 4))
+            names = list(END_FORMS.values())
+            for n_end, (key, end) in enumerate(sorted(ends.items(), key=lambda kv: kv[1]["edge"]), 1):
+                own = (st.get("ends") or {}).get(key) or {}
+                form = own.get("form", end["form"])
+                row = self.row(self.form, f"End {n_end}")
+                self.choice(row, END_FORMS[form], names, lambda v, key=key: self.pick_end(key, next(f for f, n in END_FORMS.items() if n == v)),
+                            width=10).pack(side="right")
+                if form in ("half", "gablet"):
+                    what = "gable up to" if form == "half" else "hip up to"
+                    height = own.get("height") or end_height_default(st, end["width"])
+                    self.entry(self.row(self.form, f"   its {what} (mm over the eaves)"), f"{height * 1000:g}",
+                               lambda v, key=key: self.set_end_height(key, v)).pack(side="right")
+        if st.get("overhangs"):
+            self.label(self.form, f"{len(st['overhangs'])} edge(s) have overhangs of their own, set on the plan.",
+                       quiet=True, wraplength=420, justify="left").pack(anchor="w", pady=(12, 0))
+            self.button(self.form, "Back to the overhangs above", self.clear_overhangs).pack(anchor="w", pady=(6, 0))
         self.plan = self.canvas()
         self.plan.bind("<Button-1>", self.click_plan)
         self.redraw = lambda: setattr(self, "edges", draw_plan(self.plan, st, self.theme))
+
+    def pick_end(self, key: str, form: str) -> None:
+        """An end made a gable, a hip, a half hip or a gablet."""
+        st = self.st
+        to_plan(st)
+        st.setdefault("ends", {}).setdefault(key, {})["form"] = form
+        apply_ends(st)
+        self.render()
+
+    def set_end_height(self, key: str, text: str) -> None:
+        value = self.number(text, 0.001)
+        if value is not None and value > 0:
+            self.st.setdefault("ends", {}).setdefault(key, {})["height"] = value
+            apply_ends(self.st)
+            self.refresh()
+
+    def clear_overhangs(self) -> None:
+        self.st.pop("overhangs", None)
+        self.render()
 
     def use_selected_walls(self) -> None:
         """Take the walls selected in Lapin's window as the walls that carry the roof."""
@@ -2234,6 +2649,8 @@ class Wizard:
         rafter = st["layers"][st["rafter"]]
         lines = [
             ("Form", form_of(st)),
+            ("Ends", ", ".join(END_FORMS[((st.get("ends") or {}).get(k) or {}).get("form", e["form"])] for k, e in
+                               sorted(roof_ends(st).items(), key=lambda kv: kv[1]["edge"])) or "none"),
             ("Pitch", f"{st['pitch']:g}°"),
             ("Overhangs", f"eaves {st['eaves_overhang'] * 1000:g}, gable {st['gable_overhang'] * 1000:g} mm"),
             ("Build-up", f"{len(st['layers'])} layers, {sum(layer['thickness'] for layer in st['layers']) * 1000:g} mm"),
@@ -2339,4 +2756,7 @@ def concept_roof_tool() -> None:
 
 
 if __name__ == "__main__":
-    concept_roof_tool()
+    if globals().pop("CONCEPT_ROOF_MODE", None) == "follow":  # run again by Lapin: an overhang outline was edited
+        follow()
+    else:
+        concept_roof_tool()

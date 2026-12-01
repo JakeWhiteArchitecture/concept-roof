@@ -1,5 +1,6 @@
 """The geometry of a Concept Roof, checked without Lapin: run with  python -m unittest discover tests"""
 
+import copy
 import math
 import pathlib
 import sys
@@ -563,3 +564,86 @@ class RafterPieces(unittest.TestCase):
             plan_whole = cr.signed_volume(cr.plan_layer_faces(st, st["rafter"]))
             total = sum(cr.signed_volume(shell) for shell in cr.rafter_shells(st)) + cr.signed_volume(cr.plan_fill_faces(st))
             self.assertAlmostEqual(total / plan_whole, 1.0, places=4, msg=name)
+
+
+class Ends(unittest.TestCase):
+    """A building's ends: gable, hip, half hip or gablet; never the hips at an L's inside corner."""
+
+    def plan(self, name):
+        st = plan_settings(name, walls=True)
+        st["fill"] = dict(cr.DEFAULT_FILL)
+        st["base"] = {"kinds": list(st["kinds"]), "lines": [dict(x) for x in st["lines"]]}
+        return st
+
+    def test_ends_are_the_buildings_ends_only(self):
+        self.assertEqual({k: e["form"] for k, e in cr.find_ends(self.plan("L")).items()}, {"e1": "gable", "e4": "gable"})
+        self.assertEqual({k: e["form"] for k, e in cr.find_ends(self.plan("T")).items()}, {"e1": "hip", "e4": "gable", "e7": "hip"})
+
+    def test_every_form_on_every_plan_builds_closed_solids(self):
+        rect = walled()
+        rect["fill"] = dict(cr.DEFAULT_FILL)
+        cr.to_plan(rect)
+        for name, st in [(n, self.plan(n)) for n in ("L", "T", "U", "Z", "L-narrow-wing")] + [("rectangle", rect)]:
+            for form in cr.END_FORMS:
+                case = copy.deepcopy(st)
+                case["ends"] = {k: {"form": form} for k in cr.find_ends(st)}
+                cr.apply_ends(case)
+                self.assertEqual(cr.check(case), [], f"{name}, {form}")
+                for part in cr.roof_parts(case):
+                    self.assertTrue(all(c == 2 for c in edges_of(part["faces"]).values()), f"{name}, {form}, {part['name']}")
+
+    def test_a_half_hip_is_a_gable_below_and_a_hip_slope_above(self):
+        st = self.plan("L")
+        st["ends"] = {"e1": {"form": "half", "height": 1.0}}
+        cr.apply_ends(st)
+        self.assertEqual(st["kinds"][1], "gable")
+        [up] = [s for s in st["slopes"] if s.get("raised") is not None]
+        self.assertEqual(up["eave"], 1)
+        self.assertAlmostEqual(up["raised"], 1.0, places=6)
+        self.assertIsNone(cr.plate_of(st, "e1"))                     # no plate on the gable under it
+
+    def test_a_gablet_is_a_hip_below_and_a_small_gable_above(self):
+        st = self.plan("L")
+        st["ends"] = {"e1": {"form": "gablet", "height": 1.0}}
+        cr.apply_ends(st)
+        self.assertEqual(st["kinds"][1], "eave")
+        self.assertIsNotNone(cr.plate_of(st, "e1"))                  # its eave carries a plate
+        self.assertEqual(sum(1 for line in st["lines"] if line["kind"] == "gablet"), 2)
+
+    def test_back_to_a_gable_gives_the_roof_it_had(self):
+        st = self.plan("L")
+        before = [cr.signed_volume(cr.plan_layer_faces(st, i)) for i in range(len(st["layers"]))]
+        st["ends"] = {"e1": {"form": "hip"}}
+        cr.apply_ends(st)
+        st["ends"] = {"e1": {"form": "gable"}}
+        cr.apply_ends(st)
+        after = [cr.signed_volume(cr.plan_layer_faces(st, i)) for i in range(len(st["layers"]))]
+        for a, b in zip(before, after):
+            self.assertAlmostEqual(a, b, places=5)
+
+
+class Overhangs(unittest.TestCase):
+    """Each edge's overhang, set by moving the roof's outline on the plan."""
+
+    def test_the_outline_lies_at_each_edges_overhang(self):
+        st = plan_settings("L", walls=True)
+        pts = cr.overhang_outline(st)
+        o, d, m = cr.edge_frame(st, 0)
+        self.assertAlmostEqual(cr.h_of((o, d, m), pts[0]), WALL["outer"] - 0.3, places=5)
+
+    def test_a_side_moved_out_sets_that_edges_overhang(self):
+        st = plan_settings("L", walls=True)
+        pts = [list(p) for p in cr.overhang_outline(st)]
+        _, _, m = cr.edge_frame(st, 2)
+        for j in (2, 3):
+            pts[j] = [pts[j][0] - m[0] * 0.25, pts[j][1] - m[1] * 0.25]
+        self.assertTrue(cr.overhangs_from(st, pts))
+        self.assertAlmostEqual(st["overhangs"]["e2"], 0.55, places=4)
+        self.assertEqual(sorted(st["overhangs"]), ["e2"])
+        for i in range(len(st["layers"])):
+            self.assertEqual(cr.open_edges(cr.plan_layer_faces(st, i)), 0)
+        self.assertAlmostEqual(cr.h_of(cr.edge_frame(st, 2), cr.overhang_outline(st)[2]), WALL["outer"] - 0.55, places=5)
+
+    def test_an_unmoved_outline_changes_nothing(self):
+        st = plan_settings("L", walls=True)
+        self.assertFalse(cr.overhangs_from(st, cr.overhang_outline(st)))
