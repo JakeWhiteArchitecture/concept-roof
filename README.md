@@ -93,7 +93,18 @@ python tests/lapin_check.py
 python tests/wizard_check.py screenshots
 ```
 
-All three pass on a development build of Lapin on Linux (lapin-pro commit `4a46f41`, 30 November 2026).
+All three pass on a development build of Lapin on Linux (lapin-pro commit `4a46f41`, 1 December 2026).
+
+Example roofs to look at, each in a new project with 3D views named Overview and Corner:
+
+```bash
+python tests/examples.py turned-steep
+```
+
+`turned-steep` is a Concept Roof on a rectangle turned 25° on plan (45°, 400 mm eaves, flat soffit, tiles cut
+square); `shallow-tight` one turned the other way (20°, tight 150 / 50 mm overhangs, the notch set by a 75 mm seat);
+`skewed-walls` walls meeting at 70° and 110° under Lapin's own gable roof, cropped by Solid Operations. Each builds
+and crops its walls in under a second.
 
 **Not yet tried:** the wizard on Windows or macOS, in the desktop app, from a button in **My tools**, or installed
 from the Lapin Extensions catalogue.
