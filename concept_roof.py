@@ -853,14 +853,6 @@ def gablet_shift(st: dict, i: int, fill: bool) -> float:
     return -gable_reach(st, i, {"outer": 0.0, "inner": GABLET_INFILL})
 
 
-def gablet_clip(st: dict, i: int) -> float:
-    """How far beyond a hip a slope's layer i must be, on plan, to clear the top of the hip slope under its verge."""
-    rad = math.radians(st["pitch"])
-    under, _ = stack(st)[i]
-    top = sum(stack(st)[-1])  # the build-up's top, plumb over the rafter zone's underside
-    return (top - under + 0.002) / math.tan(rad)
-
-
 def slope_regions(st: dict, slope: dict, i: int, h_out: float, reach=None, fill: bool = False) -> list[list]:
     """A slope's plan for layer i: its eave pushed out to h_out (the section ends the layer there), its gables at the
     layer's own gable reach (or at reach(wall)), its ridges, hips and valleys where they are; a gablet's face moved to
@@ -874,7 +866,7 @@ def slope_regions(st: dict, slope: dict, i: int, h_out: float, reach=None, fill:
             if e["kind"] == "line" and e.get("line") == "gablet" and e.get("end") is not None and slope["eave"] != e["end"]:
                 a, b = e["a"], e["b"]
                 _, _, mk = edge_frame(st, e["end"])
-                shift = gablet_shift(st, i, fill)
+                shift = min(gablet_shift(st, i, fill), 0.0)  # a verge past the face is a piece of its own (gablet_verges)
                 lines.append(((a[0] - mk[0] * shift, a[1] - mk[1] * shift), (b[0] - a[0], b[1] - a[1]), True))
                 verge[len(lines) - 1] = (shift, (tuple(a), (b[0] - a[0], b[1] - a[1])), e["end"])
                 continue
@@ -893,12 +885,12 @@ def slope_regions(st: dict, slope: dict, i: int, h_out: float, reach=None, fill:
             here = verge.get(k) if loop[k - 1].get("line") == "hip" else None
             back = verge.get((k - 1) % len(loop)) if loop[k].get("line") == "hip" else None
             # From a hip onto a gablet's face (or back): the hip's top on the face is always a corner, so the hip's
-            # upright face matches the hip slope's beside it; past it, round the hip slope under a verge.
+            # upright face matches the hip slope's beside it.
             if here:
-                poly += _round_hip(st, i, (p1, d1), here) if here[0] > 0 else _face_turn(st, (p1, d1), here)
+                poly += _face_turn(st, (p1, d1), here)
                 continue
             if back:
-                poly += (_round_hip(st, i, (p2, d2), back) if back[0] > 0 else _face_turn(st, (p2, d2), back))[::-1]
+                poly += _face_turn(st, (p2, d2), back)[::-1]
                 continue
             if not moves1 and not moves2:
                 poly.append((loop[k]["a"][0], loop[k]["a"][1]))
@@ -921,20 +913,336 @@ def _face_turn(st: dict, hip: tuple, verge: tuple) -> list:
     return [pt for pt in (top, moved) if pt]
 
 
-def _round_hip(st: dict, i: int, hip: tuple, verge: tuple) -> list:
-    """Where a slope's plan turns from a hip onto a gablet's verge, the corners in order: the hip's top on the gablet's
-    face, then along the face to where the layer clears the hip slope under it, then out to the verge."""
-    shift, (face_point, face_dir), end = verge
-    _, _, mk = edge_frame(st, end)
-    top = _meet(hip[0], hip[1], face_point, face_dir)
-    if top is None:
+VERGE_MARGIN = 0.001  # under the top layer, a gablet verge's foot stands this far (upright) over the hip slope's top,
+# hidden under the tiles: no edge of no thickness, which Lapin cannot close. The top layer's comes down to nothing on the
+# hip's tiles and is joined to them (plan_layer_shells).
+
+
+def _slab(poly: list, lo, hi, z0: float) -> list[dict]:
+    """The solid over a plan polygon between two sloping planes, lo(p) and hi(p) (z over z0), as faces."""
+    poly = anticlockwise(poly)
+
+    def at(p, z):
+        return (round(p[0], 6), round(p[1], 6), round(z0 + z, 6))
+    faces = [facing([at(p, lo(p)) for p in poly], (0.0, 0.0, -1.0)), facing([at(p, hi(p)) for p in poly], (0.0, 0.0, 1.0))]
+    for k in range(len(poly)):
+        a, b = poly[k], poly[(k + 1) % len(poly)]
+        faces.append(facing([at(a, lo(a)), at(b, lo(b)), at(b, hi(b)), at(a, hi(a))], (b[1] - a[1], -(b[0] - a[0]), 0.0)))
+    return [f for f in faces if f]
+
+
+def gablet_verges(st: dict, slope: dict, i: int) -> list[tuple[list[dict], tuple, tuple]]:
+    """Where a slope runs past a gablet's face in a verge, layer i of that verge as a closed solid, with the face's line
+    (a point on it, its direction): out to the verge's line, up to the slope's ridge, and down to the hip slope under
+    it, its foot cut along the top of the hip slope's build-up, so the verge sits on the hip's tiles."""
+    shift = gablet_shift(st, i, False)
+    if shift <= 0 or slope.get("raised") is not None:
         return []
-    c = gablet_clip(st, i)
-    clear = ((top[0] - mk[0] * c, top[1] - mk[1] * c), hip[1])  # parallel to the hip, c further onto the hip slope
-    out_line = ((face_point[0] - mk[0] * shift, face_point[1] - mk[1] * shift), face_dir)
-    p = _meet(clear[0], clear[1], face_point, face_dir)
-    q = _meet(clear[0], clear[1], out_line[0], out_line[1])
-    return [pt for pt in (top, p, q) if pt]
+    tan = math.tan(math.radians(st["pitch"]))
+    under, plumb = stack(st)[i]
+    top = sum(stack(st)[-1])
+    sf = edge_frame(st, slope["eave"])
+
+    def lo(p):
+        return h_of(sf, p) * tan + under
+
+    def hi(p):
+        return h_of(sf, p) * tan + under + plumb
+    out = []
+    for loop in slope["loops"]:
+        n = len(loop)
+        for k, e in enumerate(loop):
+            if not (e["kind"] == "line" and e.get("line") == "gablet" and e.get("end") is not None and e["end"] != slope["eave"]):
+                continue
+            prev, nxt = loop[k - 1], loop[(k + 1) % n]
+            if prev.get("line") == "hip":
+                t, x, hip, other = e["a"], e["b"], prev, nxt
+            elif nxt.get("line") == "hip":
+                t, x, hip, other = e["b"], e["a"], nxt, prev
+            else:
+                continue
+            ef = edge_frame(st, e["end"])
+            mk = ef[2]
+
+            def roof(p, ef=ef):  # the top of the hip slope's build-up
+                return h_of(ef, p) * tan + top
+            fd = (x[0] - t[0], x[1] - t[1])
+            hd = (hip["b"][0] - hip["a"][0], hip["b"][1] - hip["a"][1])
+            od = (other["b"][0] - other["a"][0], other["b"][1] - other["a"][1])
+            t_out = (t[0] - mk[0] * shift, t[1] - mk[1] * shift)
+            x_out = (x[0] - mk[0] * shift, x[1] - mk[1] * shift)
+            foot, crest = _meet(t, hd, t_out, fd), _meet(x, od, x_out, fd)
+            if foot is None or crest is None:
+                continue
+            margin = 0.0 if i == len(st["layers"]) - 1 else VERGE_MARGIN
+            plan = _clip([tuple(t), tuple(x), crest, foot], lambda px, py: hi((px, py)) - roof((px, py)) - margin)
+            faces = []
+            for part, floor in ((_clip(plan, lambda px, py: lo((px, py)) - roof((px, py))), lo),     # clear of the hip
+                                (_clip(plan, lambda px, py: roof((px, py)) - lo((px, py))), roof)):  # its foot, on it
+                if len(part) >= 3 and abs(signed_area(part)) > 1e-10:
+                    faces += _slab(part, floor, hi, st["base_z"])
+            if faces:
+                out.append((cancel(weld(faces)), tuple(t), fd))
+    return out
+
+
+def _clip_near(points: list, side, tol: float = 1e-7) -> list:
+    """A polygon cut to where side(*p) >= 0, points within tol of the line counted as on it."""
+    out = []
+    n = len(points)
+    for k in range(n):
+        p, q = points[k], points[(k + 1) % n]
+        dp, dq = side(*p), side(*q)
+        if dp >= -tol:
+            out.append(p)
+        if (dp > tol and dq < -tol) or (dp < -tol and dq > tol):
+            f = dp / (dp - dq)
+            out.append((p[0] + (q[0] - p[0]) * f, p[1] + (q[1] - p[1]) * f))
+    return _ring(out)
+
+
+def merge_on_face(base: list[dict], extra: list[dict], point: tuple, direction: tuple, join: bool = True) -> list[dict]:
+    """Two solids that meet on an upright plane (through `point`, along `direction`), as one (merge_on_plane)."""
+    size = math.hypot(*direction)
+    u = (direction[0] / size, direction[1] / size, 0.0)
+    return merge_on_plane(base, extra, (point[0], point[1], 0.0), u, (0.0, 0.0, 1.0), join)
+
+
+def merge_on_plane(base: list[dict], extra: list[dict] | None, origin: tuple, e1: tuple, e2: tuple, join: bool = True) -> list[dict]:
+    """Two solids that meet on a plane (through `origin`, spanned by the unit vectors e1 and e2 square to each other), as
+    one: the faces each has on the plane are cut into the cells all their edges make there, the cells both have are taken
+    out, the edges of the other faces that run along the plane get the corners the cells put on them, and faces left side
+    by side in one plane are joined. extra None: one solid's faces, its cells in pairs taken out wherever they are."""
+    nrm = (e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0])
+
+    def dot(a, b):
+        return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+
+    def on(p):
+        return abs(dot((p[0] - origin[0], p[1] - origin[1], p[2] - origin[2]), nrm)) < 1e-6
+
+    def flat(p):
+        q = (p[0] - origin[0], p[1] - origin[1], p[2] - origin[2])
+        return (dot(q, e1), dot(q, e2))
+
+    def lift(q):
+        return tuple(round(origin[c] + e1[c] * q[0] + e2[c] * q[1], 6) for c in range(3))
+    single = extra is None
+    extra = extra or []
+    near = [p for f in base + extra if all(on(p) for p in f["outer"]) for p in f["outer"]]
+    if near:  # measured from the middle of what lies on the plane: a line's offset then says how near it is
+        mid = tuple(sum(p[c] for p in near) / len(near) for c in range(3))
+        off = sum((mid[c] - origin[c]) * nrm[c] for c in range(3))
+        origin = tuple(mid[c] - nrm[c] * off for c in range(3))
+    fb = [f for f in base if all(on(p) for p in f["outer"])]
+    fe = [f for f in extra if all(on(p) for p in f["outer"])]
+    if not single and (not fe or not fb):
+        return base + extra
+    if single and len(fb) < 2:
+        return base
+    lines = []
+    for f in fb + fe:
+        pts = [flat(p) for p in f["outer"]]
+        for k in range(len(pts)):
+            (t0, z0), (t1, z1) = pts[k], pts[(k + 1) % len(pts)]
+            a, b = z1 - z0, -(t1 - t0)
+            size = math.hypot(a, b)
+            if size < 1e-9:
+                continue
+            a, b = a / size, b / size
+            if a < -1e-9 or (abs(a) <= 1e-9 and b < 0):
+                a, b = -a, -b
+            c = -(a * t0 + b * z0)
+            # one line however its faces rounded it: an edge whose two ends lie on a line already there is on it (two
+            # lines a hair apart would cut a sliver between them, and cross somewhere along it)
+            if not any(abs(a2 * t0 + b2 * z0 + c2) < 2e-5 and abs(a2 * t1 + b2 * z1 + c2) < 2e-5 for a2, b2, c2 in lines):
+                lines.append((a, b, c))
+
+    def cells(face):
+        polys = [[flat(p) for p in face["outer"]]]
+        for a, b, c in lines:
+            polys = [q for poly in polys for sign in (1.0, -1.0)
+                     for q in [_clip_near(poly, lambda t, z, a=a, b=b, c=c, sign=sign: sign * (a * t + b * z + c), 2e-5)]
+                     if len(q) >= 3 and abs(signed_area(q)) > 1e-9]
+        return [[lift(q) for q in poly] for poly in polys]
+    pool: dict = {}
+
+    def snap(p):
+        key = (round(p[0], 4), round(p[1], 4), round(p[2], 4))
+        for q in pool.get(key, ()):
+            if max(abs(q[0] - p[0]), abs(q[1] - p[1]), abs(q[2] - p[2])) < 5e-6:
+                return q
+        pool.setdefault(key, []).append(p)
+        for dk in ((1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)):
+            pool.setdefault((key[0] + dk[0] * 1e-4, key[1] + dk[1] * 1e-4, key[2] + dk[2] * 1e-4), []).append(p)
+        return p
+    cb = [[snap(p) for p in c] for f in fb for c in cells(f)]
+    ce = [[snap(p) for p in c] for f in fe for c in cells(f)]
+    keys = {}
+    for k, c in enumerate(cb):
+        keys.setdefault(frozenset(c), []).append(k)
+    gone_b, kept_e = set(), []
+    if single:  # a cell twice over (two faces of the one solid, back to back): both taken out
+        for group in keys.values():
+            for a, b in zip(group[0::2], group[1::2]):
+                gone_b.update((a, b))
+    for c in ce:
+        match = [k for k in keys.get(frozenset(c), []) if k not in gone_b]
+        if match:
+            gone_b.add(match[0])
+        else:
+            kept_e.append(c)
+    on_face = [{"outer": c} for k, c in enumerate(cb) if k not in gone_b] + [{"outer": c} for c in kept_e]
+    corners = {p for f in on_face for p in f["outer"]} | {p for c in cb for p in c}
+
+    def with_corners(face):
+        pts = face["outer"]
+        out = []
+        for k in range(len(pts)):
+            a, b = pts[k], pts[(k + 1) % len(pts)]
+            out.append(a)
+            if not (on(a) and on(b)):
+                continue
+            ab = (b[0] - a[0], b[1] - a[1], b[2] - a[2])
+            length2 = ab[0] ** 2 + ab[1] ** 2 + ab[2] ** 2
+            if length2 < 1e-12:
+                continue
+            between = []
+            for q in corners:
+                s_ = ((q[0] - a[0]) * ab[0] + (q[1] - a[1]) * ab[1] + (q[2] - a[2]) * ab[2]) / length2
+                if not 1e-6 < s_ < 1 - 1e-6:
+                    continue
+                off = (a[0] + ab[0] * s_ - q[0], a[1] + ab[1] * s_ - q[1], a[2] + ab[2] * s_ - q[2])
+                if off[0] ** 2 + off[1] ** 2 + off[2] ** 2 < 4e-12:
+                    between.append((s_, q))
+            out += [q for _, q in sorted(between)]
+        return {"outer": out}
+    def snapped(face):
+        return {"outer": [snap(p) if on(p) else p for p in face["outer"]]}
+    rest_b = [with_corners(snapped(f)) for f in base if not all(on(p) for p in f["outer"])]
+    rest_e = [with_corners(snapped(f)) for f in extra if not all(on(p) for p in f["outer"])]
+    if single:  # the faces along the plane, which the cells taken out may have left side by side
+        which = {k for k, f in enumerate(rest_b) if sum(1 for p in f["outer"] if on(p)) >= 2}
+    else:
+        which = set(range(len(rest_b), len(rest_b) + len(rest_e)))
+    if not join:  # (Lapin does not always close a solid with faces joined so; where no seam shows, they are left be)
+        return [f for f in rest_b + rest_e + on_face if _area3(f["outer"]) > 1e-10]
+    return _join_flat(rest_b + rest_e + on_face, which)
+
+
+def _plane_of(points: list) -> tuple | None:
+    nx = ny = nz = 0.0
+    for k in range(len(points)):
+        (x0, y0, z0), (x1, y1, z1) = points[k], points[(k + 1) % len(points)]
+        nx += (y0 - y1) * (z0 + z1)
+        ny += (z0 - z1) * (x0 + x1)
+        nz += (x0 - x1) * (y0 + y1)
+    size = math.sqrt(nx * nx + ny * ny + nz * nz)
+    if size < 1e-12:
+        return None
+    n = (nx / size, ny / size, nz / size)
+    return n, sum(n[c] * points[0][c] for c in range(3))
+
+
+def _join_flat(faces: list[dict], which: set) -> list[dict]:
+    """Faces that lie in one plane side by side, sharing edges, as one face where one of them is among `which`: two
+    faces where one would do draw a seam across a surface that has none."""
+    faces = [dict(f) for f in faces]
+    alive = set(range(len(faces)))
+    which = set(which)
+
+    def refine(ring: list, points: list) -> list:  # the other's corners that lie on this ring's edges, put on them
+        out = []
+        for k in range(len(ring)):
+            p, q = ring[k], ring[(k + 1) % len(ring)]
+            out.append(p)
+            d = (q[0] - p[0], q[1] - p[1], q[2] - p[2])
+            length2 = d[0] ** 2 + d[1] ** 2 + d[2] ** 2
+            if length2 < 1e-14:
+                continue
+            between = []
+            for c in points:
+                t = ((c[0] - p[0]) * d[0] + (c[1] - p[1]) * d[1] + (c[2] - p[2]) * d[2]) / length2
+                if 1e-9 < t < 1 - 1e-9:
+                    off = sum((p[j] + d[j] * t - c[j]) ** 2 for j in range(3))
+                    if off < 4e-12 and c not in ring:
+                        between.append((t, c))
+            out += [c for _, c in sorted(between)]
+        return out
+
+    def splice(a: list, b: list) -> list | None:
+        a, b = refine(a, b), refine(b, a)
+        ea = [(a[k], a[(k + 1) % len(a)]) for k in range(len(a))]
+        eb = [(b[k], b[(k + 1) % len(b)]) for k in range(len(b))]
+        shared = set(ea) & {(q, p) for p, q in eb}
+        if not shared:
+            return None
+        left = [e for e in ea if e not in shared] + [e for e in eb if (e[1], e[0]) not in shared]
+        nxt = {}
+        for p, q in left:
+            if p in nxt:
+                return None
+            nxt[p] = q
+        start = left[0][0]
+        ring, p = [start], nxt[start]
+        while p != start and len(ring) <= len(left):
+            ring.append(p)
+            p = nxt.get(p)
+            if p is None:
+                return None
+        if len(ring) != len(left):
+            return None
+        while True:  # no slit: an edge run out and straight back along itself
+            k = next((k for k in range(len(ring)) if len(ring) > 3 and ring[k - 1] == ring[(k + 1) % len(ring)]), None)
+            if k is None:
+                break
+            ring = [q for j, q in enumerate(ring) if j not in (k, (k + 1) % len(ring))]
+        return ring if len(ring) >= 3 else None
+    changed = True
+    while changed:
+        changed = False
+        owner = {}
+        for k in alive:
+            pts = faces[k]["outer"]
+            for j in range(len(pts)):
+                owner[(pts[j], pts[(j + 1) % len(pts)])] = k
+        for k in sorted(which & alive):
+            pts = faces[k]["outer"]
+            plane = _plane_of(pts)
+            if plane is None:
+                continue
+            for j in range(len(pts)):
+                other = owner.get((pts[(j + 1) % len(pts)], pts[j]))
+                if other is None or other == k or other not in alive:
+                    continue
+                theirs = _plane_of(faces[other]["outer"])
+                if theirs is None or sum(plane[0][c] * theirs[0][c] for c in range(3)) < 1 - 1e-6:
+                    continue
+                big, small = (pts, faces[other]["outer"]) if len(pts) >= len(faces[other]["outer"]) else (faces[other]["outer"], pts)
+                flat = _plane_of(big)
+                if any(abs(sum(flat[0][c] * q[c] for c in range(3)) - flat[1]) > 3e-6 for q in small):
+                    continue  # in one plane: the corners are kept to a micrometre
+                ring = splice(pts, faces[other]["outer"])
+                if ring is None:
+                    continue
+                faces[k] = {"outer": ring}
+                alive.discard(other)
+                changed = True
+                break
+            if changed:
+                break
+    return [faces[k] for k in sorted(alive) if _area3(faces[k]["outer"]) > 1e-10]
+
+
+def _area3(points: list) -> float:
+    """A flat polygon's area in space."""
+    nx = ny = nz = 0.0
+    for k in range(len(points)):
+        (x0, y0, z0), (x1, y1, z1) = points[k], points[(k + 1) % len(points)]
+        nx += (y0 - y1) * (z0 + z1)
+        ny += (z0 - z1) * (x0 + x1)
+        nz += (x0 - x1) * (y0 + y1)
+    return math.sqrt(nx * nx + ny * ny + nz * nz) / 2
 
 
 def slope_section(st: dict, i: int, key: str, h_far: float, notch: str = "cut", raised: bool = False) -> list[tuple[float, float]]:
@@ -1057,10 +1365,19 @@ def fill_section(st: dict, key: str, h_far: float, notch: str = "cut") -> list:
 
 
 def slope_layer_faces(st: dict, slope: dict, i: int, fill: bool = False) -> list[dict]:
-    """One slope's share of layer i, as faces. The rafter zone is notched only where a wall plate runs under it.
+    """One slope's share of layer i, as faces, with its verges past any gablet's face joined on. The rafter zone is
+    notched only where a wall plate runs under it.
 
     fill: the insulation in the rafter zone instead, which stops at the gable walls' inner faces.
     """
+    faces = _slope_layer_faces(st, slope, i, fill)
+    if not fill:
+        for verge, point, direction in gablet_verges(st, slope, i):  # only the top layer's faces show: joined
+            faces = merge_on_face(faces, verge, point, direction, join=i == len(st["layers"]) - 1)
+    return faces
+
+
+def _slope_layer_faces(st: dict, slope: dict, i: int, fill: bool = False) -> list[dict]:
     k = slope["eave"]
     key = f"e{k}"
     up = slope.get("raised")
@@ -1138,8 +1455,25 @@ def plan_layer_shells(st: dict, i: int) -> list[list[dict]]:
                     shells.append(shell)
         else:
             faces += slope_layer_faces(st, slope, i)
+    if i == len(st["layers"]) - 1:  # the top: each gablet verge's tiles lie on the hip slope's, one with them
+        for origin, e1, e2 in gablet_hip_planes(st):
+            faces = merge_on_plane(weld(faces), None, origin, e1, e2)
     whole = cancel(weld(faces))
     return ([whole] if whole else []) + shells
+
+
+def gablet_hip_planes(st: dict) -> list[tuple]:
+    """The top of each gablet's hip slope, as a plane (a point on it, two unit vectors along it, square to each other)."""
+    tan = math.tan(math.radians(st["pitch"]))
+    top = sum(stack(st)[-1])
+    ends = sorted({e["end"] for slope in st["slopes"] for loop in slope["loops"] for e in loop
+                   if e.get("line") == "gablet" and e.get("end") is not None})
+    out = []
+    for k in ends:
+        (ox, oy), d, m = edge_frame(st, k)
+        size = math.sqrt(1 + tan * tan)
+        out.append(((ox, oy, st["base_z"] + top), (d[0], d[1], 0.0), (m[0] / size, m[1] / size, tan / size)))
+    return out
 
 
 def plan_layer_faces(st: dict, i: int) -> list[dict]:
@@ -1221,6 +1555,8 @@ def _rafter_pieces(st: dict, slope: dict) -> list[list[dict]]:
         faces += sweep(air, strips, frame, z0)
         if len(filler) >= 3:
             faces += sweep(filler, strips, frame, z0)
+    for verge, point, direction in gablet_verges(st, slope, i):  # a gablet's verge: the whole depth air, the same airspace
+        faces = merge_on_face(faces, verge, point, direction, join=False)  # under the tiles: no seam to see
     shell = cancel(weld(faces))
     return [shell] if shell else []
 

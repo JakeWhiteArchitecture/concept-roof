@@ -616,6 +616,25 @@ class Ends(unittest.TestCase):
                 for part in cr.roof_parts(case):
                     self.assertTrue(all(c == 2 for c in edges_of(part["faces"]).values()), f"{name}, {form}, {part['name']}")
 
+    def test_a_gablets_verge_sits_on_the_hip_slope_under_it(self):
+        st = self.plan("L")
+        st["ends"] = {k: {"form": "gablet"} for k in cr.find_ends(st)}
+        cr.apply_ends(st)
+        tan = math.tan(math.radians(st["pitch"]))
+        top = sum(cr.stack(st)[-1])
+        found = 0
+        for slope in st["slopes"]:
+            for i in range(len(st["layers"])):
+                for faces, _, _ in cr.gablet_verges(st, slope, i):
+                    found += 1
+                    self.assertTrue(all(c == 2 for c in edges_of(faces).values()))
+                    end = next(e["end"] for loop in slope["loops"] for e in loop if e.get("line") == "gablet")
+                    ef = cr.edge_frame(st, end)
+                    over = [p[2] - (st["base_z"] + cr.h_of(ef, p) * tan + top) for f in faces for p in f["outer"]]
+                    self.assertGreater(min(over), -1e-6)                      # nothing of it below the hip's tiles
+                    self.assertLess(min(over), 1e-6 + cr.VERGE_MARGIN)       # and its foot down on them
+        self.assertGreater(found, 0)
+
     def test_a_half_hip_is_a_gable_below_and_a_hip_slope_above(self):
         st = self.plan("L")
         st["ends"] = {"e1": {"form": "half", "height": 1.0}}

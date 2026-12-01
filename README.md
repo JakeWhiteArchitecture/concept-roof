@@ -63,9 +63,13 @@ cut to the hip slope over it; a gablet's eave carries a wall plate like any othe
 ![An L with a half hip at one end (left) and a gablet at the other (right); the roof hidden below](docs/half-hip-gablet.png)
 
 A gablet's small gable is a 100 mm tile-hung panel standing on the hip slope's top edge, and its two side slopes run
-out over it in a verge like a gable's, the same projection and the same build-up: barge, soffit and all.
+out over it in a verge like a gable's, the same projection and the same build-up: barge, soffit and all. At its foot
+the verge comes down onto the hip slope, each layer cut along the top of the hip's tiles; the verge's tiles are one
+with the hip's there, so no seam is drawn where they meet.
 
 ![The gablet: a tile-hung infill under a verge that matches the gables](docs/gablet-verge.png)
+
+![The foot of a gablet's verge: its soffit and barge come down onto the hip's tiles](docs/gablet-foot.png)
 
 ![Through the gablet's verge: the infill on the hip's top edge, the verge's air running into the void over the insulation](docs/gablet-verge-section.png)
 
