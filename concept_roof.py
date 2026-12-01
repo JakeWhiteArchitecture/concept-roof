@@ -34,12 +34,28 @@ OWNER = "script:concept-roof"
 PSET = "ConceptRoof"
 
 DEFAULT_LAYERS = [  # bottom first, as Lapin lists a roof's layers
-    {"name": "Rafter zone", "material": "Softwood", "thickness": 0.150, "role": "structure"},
+    {"name": "Rafter zone", "material": "Rafter zone", "thickness": 0.150, "role": "structure"},
     {"name": "Tiling zone", "material": "Clay tile", "thickness": 0.070, "role": "finish"},
 ]
 DEFAULT_PLATE = {  # the wall plate under each eave, and the notch that seats the rafter zone on it
     "on": True, "skin": None, "width": 0.100, "depth": 0.050, "material": "Softwood",
     "notch": "third", "notch_value": 0.050,  # "third" of the rafter zone's depth, or a "depth" or a "seat" length in notch_value
+}
+# Materials Concept Roof brings with it, made in the project when it has none of that name. A rafter zone is mostly the
+# space between the rafters: it is drawn like an air space (no hatch, no fill) in sections and elevations, so the wall
+# plate, of solid timber, stands out of it where it sits in the notch.
+OWN_MATERIALS = {
+    "Rafter zone": {"color": "#e8dfcf", "graphics": {"section": {"hatch": None, "fill": None}, "elevation": {"hatch": None, "fill": None}}},
+    # The wall plate, cut across: a timber hatch, fine enough to show in a 50 mm plate at 1:20.
+    "Softwood": {"color": "#c8a46a", "graphics": {"section": {"hatch": "WOOD", "hatchScale": 0.3}}},
+    # Lapin's batt symbol, drawn along the layer whichever way a section cuts it (a plain pattern is lined up with the
+    # roof and can miss a sloping band altogether).
+    # Lapin's batt symbol. Its bands join no other: where two slopes' bands meet at a ridge or valley Lapin would try to
+    # run one batt round the corner, and draws them nearly blank.
+    "Mineral wool insulation": {"color": "#e9d98a", "graphics": {"section": {"hatch": "BATT"}, "joins": False}},
+}
+DEFAULT_FILL = {  # insulation between the rafters: from the rafter zone's underside up to a ventilated void under its top
+    "on": True, "name": "Insulation", "material": "Mineral wool insulation", "void": 0.050,
 }
 ROLE_COLORS = {"structure": "#c8a46a", "insulation": "#e9d98a", "sheathing": "#b9a37c", "membrane": "#6f7a86", "finish": "#b0563d"}
 
@@ -70,6 +86,7 @@ def new_settings(outline, kinds, base_z, storey, pitch=35.0, eaves_overhang=0.3,
         "eaves": {"proj": [], "cut": [], "soffit": "slope", "soffit_face": 0.09},
         "gable": {"proj": []},
         "plate": dict(DEFAULT_PLATE),
+        "fill": dict(DEFAULT_FILL),
         "made": {},   # the wall plates this roof made, by eave, so a rebuild changes them in place
         "walls": {},  # "eave_a", "eave_b", "gable_a", "gable_b": the wall under each edge, when one was found
         "theme": "graphite",
@@ -81,6 +98,7 @@ def new_settings(outline, kinds, base_z, storey, pitch=35.0, eaves_overhang=0.3,
 def upgrade(st: dict) -> dict:
     """Settings saved by an earlier version, brought up to date: a roof made before wall plates has none."""
     st.setdefault("plate", dict(DEFAULT_PLATE, on=False))
+    st.setdefault("fill", dict(DEFAULT_FILL, on=False))  # a roof made before had no insulation in its rafter zone
     st.setdefault("made", {})
     return st
 
@@ -153,6 +171,11 @@ def check(st: dict) -> list[str]:
         depth = st["layers"][st["rafter"]]["thickness"]
         if not 0.005 <= notch_depth(st) <= 0.9 * depth:
             problems.append(f"The notch must be between 5 mm and nine tenths of the rafter zone ({round(0.9 * depth * 1000)} mm) deep.")
+    fill = st.get("fill") or {}
+    if fill.get("on"):
+        depth = st["layers"][st["rafter"]]["thickness"]
+        if not 0 <= fill["void"] <= depth - 0.01:
+            problems.append(f"The ventilated void over the insulation must be between 0 and {round((depth - 0.01) * 1000)} mm (the rafter zone less 10 mm).")
     if problems:
         return problems
     try:
@@ -257,8 +280,13 @@ def eave_end(st: dict, i: int, wall: dict | None = None) -> list[tuple[float, fl
     def z_under(h: float) -> float:
         return h * tan + under
 
-    if i < st["rafter"]:  # a layer under the rafter zone stops at the wall's inner face, cut plumb
+    if i < st["rafter"]:  # a layer under the rafter zone stops at the wall
         h = (wall["inner"] if wall else 0.0) - proj
+        finish = inner_finish(wall)
+        if finish and i == 0:  # the lowest mitres with the wall's own finish: from the wall's face up to the back of it
+            back = h - finish
+            return [(h, z_under(h)), (back, z_under(back) + plumb)]
+        h -= finish  # the others run on over the wall's finish to the back of it, so nothing is left open over the mitre
         return [(h, z_under(h)), (h, z_under(h) + plumb)]
     h = (wall["outer"] if wall else 0.0) - (st["eaves_overhang"] + proj)
     if st["eaves"]["cut"][i] == "square":
@@ -269,6 +297,14 @@ def eave_end(st: dict, i: int, wall: dict | None = None) -> list[tuple[float, fl
         z_soffit = top[1] - face
         return [((z_soffit - under) / tan, z_soffit), (h, z_soffit), top]
     return [(h, z_under(h)), top]
+
+
+def inner_finish(wall: dict | None) -> float:
+    """How thick the wall's innermost skin is (its plaster, which the roof's internal finish mitres with); 0 without one."""
+    if not wall or not wall.get("skins"):
+        return 0.0
+    skin = max(wall["skins"], key=lambda s: s["h1"])
+    return max(0.0, skin["h1"] - skin["h0"])
 
 
 def plate_skin(wall: dict, name: str | None) -> dict:
@@ -786,9 +822,9 @@ def gable_reach(st: dict, i: int, wall: dict | None) -> float:
     return (wall["outer"] if wall else 0.0) - (st["gable_overhang"] + proj)
 
 
-def slope_regions(st: dict, slope: dict, i: int, h_out: float) -> list[list]:
+def slope_regions(st: dict, slope: dict, i: int, h_out: float, reach=None) -> list[list]:
     """A slope's plan for layer i: its eave pushed out to h_out (the section ends the layer there), its gables at the
-    layer's own gable reach, its ridges, hips and valleys where they are."""
+    layer's own gable reach (or at reach(wall)), its ridges, hips and valleys where they are."""
     walls = st.get("walls") or {}
     out = []
     for loop in slope["loops"]:
@@ -796,7 +832,8 @@ def slope_regions(st: dict, slope: dict, i: int, h_out: float) -> list[list]:
         for e in loop:
             if e["kind"] in ("eave", "verge"):
                 o, d, m = edge_frame(st, e["edge"])
-                h = h_out if e["kind"] == "eave" else gable_reach(st, i, walls.get(f"e{e['edge']}"))
+                wall = walls.get(f"e{e['edge']}")
+                h = h_out if e["kind"] == "eave" else (reach(wall) if reach else gable_reach(st, i, wall))
                 lines.append(((o[0] + m[0] * h, o[1] + m[1] * h), d, True))
             else:
                 a, b = e["a"], e["b"]
@@ -887,21 +924,73 @@ def plan_plate_faces(st: dict, k: int) -> list[dict] | None:
     return weld(sweep(section, [region], edge_frame(st, k), st["base_z"]))
 
 
-def slope_layer_faces(st: dict, slope: dict, i: int) -> list[dict]:
-    """One slope's share of layer i, as faces. The rafter zone is notched only where a wall plate runs under it."""
+def fill_stop(wall: dict | None) -> float:
+    """Where the insulation between the rafters stops at an eave, in from the outline: at the outer face of the wall's
+    own insulation (so the two meet over the head of the wall), else at the wall's inner face; the overhang beyond is
+    left open, to ventilate the void over the insulation."""
+    if not wall:
+        return 0.0
+    insulating = [skin for skin in wall["skins"] if "insulation" in skin["name"].lower()]
+    return min(skin["h0"] for skin in insulating) if insulating else wall["inner"]
+
+
+def _clip(points: list, side) -> list:
+    """A section (h, z) cut to where side(h, z) >= 0, side being straight (a line)."""
+    out = []
+    n = len(points)
+    for k in range(n):
+        p, q = points[k], points[(k + 1) % n]
+        dp, dq = side(*p), side(*q)
+        if dp >= -1e-12:
+            out.append(p)
+        if (dp >= -1e-12) != (dq >= -1e-12):
+            f = dp / (dp - dq)
+            out.append((p[0] + (q[0] - p[0]) * f, p[1] + (q[1] - p[1]) * f))
+    return _ring(out)
+
+
+def fill_cut(st: dict, key: str, points: list) -> list:
+    """A piece of the rafter zone's section cut to the insulation in it: under the ventilated void, inside the stop."""
+    r = st["rafter"]
+    rad = math.radians(st["pitch"])
+    under, _ = stack(st)[r]
+    top = under + (st["layers"][r]["thickness"] - st["fill"]["void"]) / math.cos(rad)  # the insulation's top, plumb over the underside
+    tan = math.tan(rad)
+    stop = fill_stop((st.get("walls") or {}).get(key))
+    points = _clip(points, lambda h, z: h * tan + top - z)
+    return _sh(points, stop, True) if len(points) >= 3 else []
+
+
+def fill_section(st: dict, key: str, h_far: float, notch: str = "cut") -> list:
+    """The insulation between the rafters cut across one eave, as (h, z)."""
+    return fill_cut(st, key, slope_section(st, st["rafter"], key, h_far, notch))
+
+
+def slope_layer_faces(st: dict, slope: dict, i: int, fill: bool = False) -> list[dict]:
+    """One slope's share of layer i, as faces. The rafter zone is notched only where a wall plate runs under it.
+
+    fill: the insulation in the rafter zone instead, which stops at the gable walls' inner faces.
+    """
     k = slope["eave"]
     key = f"e{k}"
     frame = edge_frame(st, k)
     end = eave_end(st, i, (st.get("walls") or {}).get(key))
     h_out = min(h for h, _ in end) - 0.05
-    regions = slope_regions(st, slope, i, h_out)
+    regions = slope_regions(st, slope, i, h_out, reach=(lambda wall: wall["inner"] if wall else 0.0) if fill else None)
     if not regions:
         return []
     h_far = max(h_of(frame, p) for r in regions for p in r) + 0.1
     z0 = st["base_z"]
+
+    def section(notch: str) -> list:
+        whole = slope_section(st, i, key, h_far, notch=notch)
+        return fill_cut(st, key, whole) if fill else whole
+
     plate = plate_of(st, key) if i == st["rafter"] else None
-    if not plate:
-        return sweep(slope_section(st, i, key, h_far, notch="line"), regions, frame, z0)
+    if not plate or fill:
+        # The insulation stops at the gable walls' inner faces, where the plates stop too: it lies over them all along.
+        part = section("cut" if plate else "line")
+        return sweep(part, regions, frame, z0) if len(part) >= 3 else []
     bands = []  # where the notch stops: the plates' ends at the gable walls, each kept towards its plate
     for e in (e for loop in slope["loops"] for e in loop if e["kind"] == "eave"):
         a, b = st["outline"][e["edge"]], st["outline"][(e["edge"] + 1) % len(st["outline"])]
@@ -922,7 +1011,9 @@ def slope_layer_faces(st: dict, slope: dict, i: int) -> list[dict]:
     def on_band(a, b) -> bool:
         return any(abs(nrm[0] * a[0] + nrm[1] * a[1] + c) < 1e-7 and abs(nrm[0] * b[0] + nrm[1] * b[1] + c) < 1e-7 for nrm, c in bands)
 
-    cut, line = slope_section(st, i, key, h_far, "cut"), slope_section(st, i, key, h_far, "line")
+    cut, line = section("cut"), section("line")
+    if len(cut) < 3 or len(line) < 3:
+        return []
     faces = sweep(cut, cut_regions, frame, z0, skip=on_band) + sweep(line, line_regions, frame, z0, skip=on_band)
     triangle = notch_points(st, key)  # the notch's own end, where the plate stops
     for region in line_regions:
@@ -934,7 +1025,7 @@ def slope_layer_faces(st: dict, slope: dict, i: int) -> list[dict]:
             ha, hb = h_of(frame, a), h_of(frame, b)
             if abs(hb - ha) < 1e-9:
                 continue
-            part = section_between(triangle, min(ha, hb), max(ha, hb))
+            part = section_between(triangle, min(ha, hb), max(ha, hb)) if len(triangle) >= 3 else []
             if len(part) >= 3:
                 want = (b[1] - a[1], -(b[0] - a[0]), 0.0)
                 faces.append(facing([(round(q[0], 6), round(q[1], 6), round(z0 + z, 6)) for q, z in
@@ -948,6 +1039,94 @@ def plan_layer_faces(st: dict, i: int) -> list[dict]:
     for slope in st["slopes"]:
         faces += slope_layer_faces(st, slope, i)
     return cancel(weld(faces))
+
+
+def plan_fill_shells(st: dict) -> list[list[dict]]:
+    """The insulation in the rafter zone, a closed solid for each slope (none when it is switched off). Each meets the
+    next at a ridge, hip or valley, so a section cuts each into a straight band, which Lapin's insulation symbol can
+    follow; one solid bent over a ridge it leaves blank."""
+    if not (st.get("fill") or {}).get("on"):
+        return []
+    plan = as_plan(st)
+    shells = []
+    for slope in plan["slopes"]:
+        for loop in slope["loops"]:  # and a piece of a slope that only touches another at a point, alone
+            shells.append(weld(slope_layer_faces(plan, {"eave": slope["eave"], "loops": [loop]}, plan["rafter"], fill=True)))
+    return [shell for shell in shells if shell]
+
+
+def rafter_shells(st: dict) -> list[list[dict]]:
+    """The rafter zone around the insulation in it, as closed solids that do not overlap it: over the insulation's
+    plan, the void over it and the open overhang outside its stop; past the gable walls' inner faces, the whole depth.
+    With the insulation, they make up the rafter zone exactly."""
+    plan = as_plan(st)
+    shells = []
+    for slope in plan["slopes"]:
+        for loop in slope["loops"]:
+            shells += _rafter_pieces(plan, {"eave": slope["eave"], "loops": [loop]})
+    return [shell for shell in shells if shell]
+
+
+def _rafter_pieces(st: dict, slope: dict) -> list[list[dict]]:
+    i, k = st["rafter"], slope["eave"]
+    key = f"e{k}"
+    walls = st.get("walls") or {}
+    frame = edge_frame(st, k)
+    end = eave_end(st, i, walls.get(key))
+    regions = slope_regions(st, slope, i, min(h for h, _ in end) - 0.05)
+    if not regions:
+        return []
+    h_far = max(h_of(frame, p) for r in regions for p in r) + 0.1
+    z0 = st["base_z"]
+    inside, strips = list(regions), []  # inside the gable walls' inner faces (where the insulation is), and beyond them
+    for e in (e for loop in slope["loops"] for e in loop if e["kind"] == "verge"):
+        gf = edge_frame(st, e["edge"])
+        wall = walls.get(f"e{e['edge']}")
+        reach = wall["inner"] if wall else 0.0
+        _, _, (mx, my) = gf
+        along = (my, -mx)  # down the line with its inside on the left
+        strips += clip_half(inside, lambda p, gf=gf, reach=reach: reach - h_of(gf, p), (-along[0], -along[1]))
+        inside = clip_half(inside, lambda p, gf=gf, reach=reach: h_of(gf, p) - reach, along)
+    whole = slope_section(st, i, key, h_far, "cut" if plate_of(st, key) else "line")
+    rad = math.radians(st["pitch"])
+    under, _ = stack(st)[i]
+    top = under + (st["layers"][i]["thickness"] - st["fill"]["void"]) / math.cos(rad)
+    tan = math.tan(rad)
+    stop = fill_stop(walls.get(key))
+    outside = _sh(whole, stop, False)                                          # the overhang, the whole depth
+    void = _clip(_sh(whole, stop, True), lambda h, z: z - (h * tan + top))     # over the insulation
+    shells = [weld(sweep(part, inside, frame, z0)) for part in (outside, void) if len(part) >= 3 and inside]
+    if strips:
+        shells.append(weld(sweep(slope_section(st, i, key, h_far, "line"), strips, frame, z0)))
+    return shells
+
+
+def plan_fill_faces(st: dict) -> list[dict]:
+    """Every face of the insulation in the rafter zone, all its solids together."""
+    return [face for shell in plan_fill_shells(st) for face in shell]
+
+
+def as_plan(st: dict) -> dict:
+    """The roof as a roof on any plan: a gable rectangle's settings with its two slopes and its walls keyed by edge."""
+    if is_plan(st):
+        return st
+    frame = frame_of(st)
+    e = frame["first_eave"]
+    outline, kinds = st["outline"], st["kinds"]
+    lines = []
+    for k in range(4):
+        o, d, m = edge_frame(st, k)
+        h = -(st["eaves_overhang"] if kinds[k] == "eave" else st["gable_overhang"]) - 1.0
+        lines.append(((o[0] + m[0] * h, o[1] + m[1] * h), d))
+    eaves = [_meet(*lines[k - 1], *lines[k]) for k in range(4)]
+    ga, gb = (e + 3) % 4, (e + 1) % 4  # the gables: through the middle of each, across the roof
+    mid_a = [(eaves[ga][j] + eaves[(ga + 1) % 4][j]) / 2 for j in (0, 1)]
+    mid_b = [(eaves[gb][j] + eaves[(gb + 1) % 4][j]) / 2 for j in (0, 1)]
+    plan = dict(st)
+    plan["slopes"] = slopes_from_lines(outline, kinds, eaves, [{"kind": "ridge", "a": mid_a, "b": mid_b}])
+    keys = {"eave_a": e, "gable_b": (e + 1) % 4, "eave_b": (e + 2) % 4, "gable_a": (e + 3) % 4}
+    plan["walls"] = {f"e{keys[key]}": wall for key, wall in (st.get("walls") or {}).items()}
+    return plan
 
 
 def plan_ridge_height(st: dict) -> float:
@@ -1248,8 +1427,42 @@ def roof_parts(st: dict, colors: dict[str, str] | None = None) -> list[dict]:
         part = {"name": layer["name"], "color": layer_color(layer, colors), "faces": faces}
         if layer.get("material"):
             part["material"] = layer["material"]
+        if i == st["rafter"] and (st.get("fill") or {}).get("on"):
+            # The rafter zone in pieces round the insulation, and the insulation, a part for each piece of each slope:
+            # no two parts overlap, so a section draws each once, and each is a closed solid of its own.
+            fill = st["fill"]
+            for shell in rafter_shells(st):
+                parts.append(dict(part, faces=shell))
+            for shell in plan_fill_shells(st):
+                parts.append({"name": fill["name"], "color": colors.get(fill["material"]) or ROLE_COLORS["insulation"],
+                              "material": fill["material"], "faces": shell})
+            continue
         parts.append(part)
     return parts
+
+
+def own_materials(st: dict, snap: dict) -> bool:
+    """Make the materials of Concept Roof's own that the roof's layers name, where the project has none of that name;
+    one the project has (Lapin makes a material the moment a roof's layers name it) takes their look in sections and
+    elevations unless it has a look of its own there. Returns whether anything changed."""
+    have = {n["name"]: n["id"] for n in snap["nodes"] if n["type"] == "IfcMaterial"}
+    changed = False
+    names = [layer.get("material") for layer in st["layers"]] + [(st.get("plate") or {}).get("material")]
+    if (st.get("fill") or {}).get("on"):
+        names.append(st["fill"]["material"])
+    for name in dict.fromkeys(names):
+        spec = OWN_MATERIALS.get(name or "")
+        if not spec:
+            continue
+        if name not in have:
+            created = plain(lapin.material.create(name=name, color=spec["color"]))
+            if spec["graphics"]:
+                lapin.material.update(id=created["id"] if isinstance(created, dict) else created, **spec["graphics"])
+            changed = True
+        elif spec["graphics"] and not any(kind in plain(lapin.model[have[name]].attrs) for kind in spec["graphics"]):
+            lapin.material.update(id=have[name], **spec["graphics"])
+            changed = True
+    return changed
 
 
 def build(st: dict, roof_id: str | None = None) -> str:
@@ -1258,6 +1471,8 @@ def build(st: dict, roof_id: str | None = None) -> str:
     if problems:
         raise ConceptRoofError(" ".join(problems))
     snap = snapshot()
+    if own_materials(st, snap):
+        snap = snapshot()
     colors = material_colors(snap)
     standing = {n["id"] for n in snap["nodes"]}
     frame = None if is_plan(st) else frame_of(st)
@@ -1486,7 +1701,14 @@ def draw_build_up(canvas, st: dict, theme: dict, colors: dict[str, str]) -> None
         rafter = i == st["rafter"]
         fit.poly([(0, y - t), (total * 0.9, y - t), (total * 0.9, y), (0, y)], fill=blend(layer_color(layer, colors), theme["panel"], 0.45),
                  outline=theme["accent"] if rafter else theme["strong"], width=2 if rafter else 1)
-        fit.text((total * 0.95, y - t / 2), f"{layer['name']}  {t * 1000:g}", fill=theme["ink"], anchor="w", font=("TkDefaultFont", 9))
+        label = f"{layer['name']}  {t * 1000:g}"
+        if rafter and st["fill"].get("on"):  # the insulation from the underside up, the ventilated void over it
+            depth = t - st["fill"]["void"]
+            color = colors.get(st["fill"]["material"]) or ROLE_COLORS["insulation"]
+            fit.poly([(0, y - t), (total * 0.9, y - t), (total * 0.9, y - t + depth), (0, y - t + depth)],
+                     fill=blend(color, theme["panel"], 0.6), outline=theme["strong"], width=1, stipple="gray50")
+            label += f"  (insulation {depth * 1000:g}, void {st['fill']['void'] * 1000:g})"
+        fit.text((total * 0.95, y - t / 2), label, fill=theme["ink"], anchor="w", font=("TkDefaultFont", 9))
         y -= t
 
 
@@ -1520,12 +1742,20 @@ def draw_eaves(canvas, st: dict, theme: dict, colors: dict[str, str], dims: bool
     for skin in (wall["skins"] if wall else []):
         if plate and skin["h0"] >= plate["h0"] - 0.001:  # the plate's skin, and the ones inside it, stop under the plate
             top = [(skin["h1"], plate["bottom"]), (skin["h0"], plate["bottom"])]
+        elif st["rafter"] > 0 and inner_finish(wall) and skin is max(wall["skins"], key=lambda x: x["h1"]):
+            (h_in, z_in), (h_back, z_back) = eave_end(st, 0, wall)  # the plaster meets the internal finish in a mitre
+            top = [(h_in, z_in), (h_back, z_back)]
         else:                                            # the others run up to meet the underside of the rafter zone
             top = [(skin["h1"], skin["h1"] * tan), (skin["h0"], skin["h0"] * tan)]
         fit.poly([(skin["h0"], low), (skin["h1"], low)] + top, fill=blend(skin["color"], theme["panel"], 0.35), outline=theme["strong"], width=1)
     for i, poly in polys:
         layer = st["layers"][i]
         fit.poly(poly, fill=blend(layer_color(layer, colors), theme["panel"], 0.5), outline=theme["ink"] if i == st["rafter"] else theme["strong"], width=1)
+        if i == st["rafter"] and st["fill"].get("on"):  # the insulation in it, the ventilated void left over it
+            insulation = fill_cut(st, key, poly)
+            if len(insulation) >= 3:
+                color = colors.get(st["fill"]["material"]) or ROLE_COLORS["insulation"]
+                fit.poly(insulation, fill=blend(color, theme["panel"], 0.6), outline=theme["strong"], width=1, stipple="gray50")
     if plate:
         corners = [(plate["h0"], plate["bottom"]), (plate["h1"], plate["bottom"]), (plate["h1"], plate["top"]), (plate["h0"], plate["top"])]
         fit.poly(corners, fill=blend(ROLE_COLORS["structure"], theme["panel"], 0.75), outline=theme["ink"], width=1)
@@ -1839,11 +2069,26 @@ class Wizard:
             material.config(justify="left")
             material.pack(side="right")
         self.button(self.form, "+ Add a layer on top", lambda: self.edit_layers(add_layer)).pack(anchor="w", pady=(8, 0))
+        fill = st["fill"]
+        self.label(self.form, "In the rafter zone", caps=True).pack(anchor="w", pady=(14, 4))
+        self.choice(self.row(self.form, "Insulation between the rafters"), "on" if fill["on"] else "off", ["on", "off"], self.pick_fill,
+                    width=7).pack(side="right")
+        if fill["on"]:
+            material = self.entry(self.row(self.form, "Its material"), fill["material"],
+                                  lambda v: (fill.__setitem__("material", v.strip()), self.refresh()), width=22)
+            material.config(justify="left")
+            material.pack(side="right")
+            self.entry(self.row(self.form, "Ventilated void over it (mm)"), f"{fill['void'] * 1000:g}",
+                       lambda v: self.set(fill, "void", v)).pack(side="right")
         self.label(self.form, "The soffit and the notch act on the rafter zone, and the layers under it stop at the wall. "
                    "A material is a name: Lapin makes it if the project has none of that name.",
                    quiet=True, wraplength=420, justify="left").pack(anchor="w", pady=(12, 0))
         slice_ = self.canvas()
         self.redraw = lambda: draw_build_up(slice_, st, self.theme, self.colors)
+
+    def pick_fill(self, value: str) -> None:
+        self.st["fill"]["on"] = value == "on"
+        self.render()
 
     def set_text(self, where: dict, key: str, text: str) -> None:
         where[key] = text.strip()
@@ -1993,6 +2238,8 @@ class Wizard:
             ("Overhangs", f"eaves {st['eaves_overhang'] * 1000:g}, gable {st['gable_overhang'] * 1000:g} mm"),
             ("Build-up", f"{len(st['layers'])} layers, {sum(layer['thickness'] for layer in st['layers']) * 1000:g} mm"),
             ("Rafter zone", f"{rafter['name']}, {rafter['thickness'] * 1000:g} mm"),
+            ("Insulation", (f"{(rafter['thickness'] - st['fill']['void']) * 1000:g} mm {st['fill']['material']}, "
+                            f"{st['fill']['void'] * 1000:g} mm ventilated void over it") if st["fill"].get("on") else "none"),
             ("Soffit", "flat" if st["eaves"]["soffit"] == "flat" else "follows the slope"),
             ("Wall plate", (lambda p: f"{st['plate']['width'] * 1000:g} × {st['plate']['depth'] * 1000:g} on {p['skin']}, notch {round(p['notch'] * 1000)}"
                             if p else "none")(plate_of(st, edge_key(st, "eave")))),

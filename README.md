@@ -8,6 +8,12 @@ the build-up and the edge details. The tool then builds the roof as its own obje
 
 The full specification: <https://claude.ai/artifact/Sr4vUudJJNXCdTkWQhiPiB>
 
+![Concept Roof on an L-shaped house: the walls, the roof built with its valley and wall plates, a 1:20 section into the eaves](docs/demo-l-house.gif)
+
+*An L-shaped house in Lapin: the cavity walls, the Concept Roof (a 45° valley, wall plates, the walls cut to fit), and a
+1:20 section into the eaves: the overhang and soffit, the ventilated void, the insulation, the wall plate and the
+internal lining mitred into the plaster.* [Download the video (MP4, 44 s)](docs/demo-l-house.mp4)
+
 ## Status: stage 2 of 3
 
 Stage 1 built **a gable roof on a rectangle**; stage 2 adds the wall plates and fits the walls to the roof, and

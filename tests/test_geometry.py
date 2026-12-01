@@ -140,6 +140,30 @@ class Layers(unittest.TestCase):
         self.assertAlmostEqual(cr.layer_run(st, 0)[0], 0.065)
         self.assertAlmostEqual(cr.layer_run(st, 0)[1], 8.0)  # no wall was found under the other gable
 
+    def test_the_internal_finish_mitres_with_the_walls_plaster(self):
+        lining = {"name": "Lining", "material": "Plasterboard", "thickness": 0.06, "role": "finish"}
+        st = settings(layers=[lining] + [dict(layer) for layer in cr.DEFAULT_LAYERS])
+        st["walls"] = {"eave_a": dict(WALL)}
+        (h_face, z_face), (h_back, z_back) = cr.eave_end(st, 0, WALL)
+        self.assertAlmostEqual(h_face, WALL["inner"])               # its underside stops at the wall's inner face
+        self.assertAlmostEqual(h_back, WALL["inner"] - 0.015)       # its top at the back of the 15 mm plaster
+        under, plumb = cr.stack(st)[0]
+        tan = math.tan(math.radians(35))
+        self.assertAlmostEqual(z_face, h_face * tan + under)
+        self.assertAlmostEqual(z_back, h_back * tan + under + plumb)
+        for i in range(len(st["layers"])):
+            self.assertEqual(cr.open_edges(cr.plan_layer_faces(cr.as_plan(st), i)), 0)
+
+    def test_the_finishes_over_the_lowest_run_on_to_the_back_of_the_plaster(self):
+        board = {"name": "Plasterboard", "material": "Plasterboard", "thickness": 0.015, "role": "finish"}
+        lining = {"name": "Lining", "material": "Internal lining", "thickness": 0.06, "role": "finish"}
+        st = settings(layers=[board, lining] + [dict(layer) for layer in cr.DEFAULT_LAYERS])
+        (_, _), (back, top) = cr.eave_end(st, 0, WALL)
+        (h0, z0), (h1, z1) = cr.eave_end(st, 1, WALL)
+        self.assertAlmostEqual(h0, WALL["inner"] - 0.015)   # over the plaster, at the back of it: no slot left beside the mitre
+        self.assertAlmostEqual(h1, h0)                      # cut plumb
+        self.assertAlmostEqual(z0, top)                     # sitting on the plasterboard's mitred top
+
     def test_an_overhang_is_measured_from_the_wall_outer_face(self):
         st = settings()
         wall = {"id": "w", "skins": [], "outer": -0.25, "inner": 0.065}
@@ -204,9 +228,11 @@ class Solids(unittest.TestCase):
 
     def test_parts_carry_a_name_a_colour_and_a_material(self):
         parts = cr.roof_parts(settings(), {"Clay tile": "#b0563d"})
-        self.assertEqual([p["name"] for p in parts], ["Rafter zone", "Tiling zone"])
-        self.assertEqual(parts[1]["color"], "#b0563d")
-        self.assertEqual(parts[0]["material"], "Softwood")
+        names = [p["name"] for p in parts]
+        self.assertEqual(names[-1], "Tiling zone")
+        self.assertEqual(set(names[:-1]), {"Rafter zone", "Insulation"})  # the rafter zone in pieces round the insulation
+        self.assertEqual(parts[-1]["color"], "#b0563d")
+        self.assertEqual(parts[0]["material"], "Rafter zone")  # its own material, drawn like an air space
 
 
 class Plates(unittest.TestCase):
@@ -462,3 +488,78 @@ class Plans(unittest.TestCase):
         r = notched["rafter"]
         self.assertLess(cr.signed_volume(cr.plan_layer_faces(notched, r)), cr.signed_volume(cr.plan_layer_faces(plain_roof, r)))
         self.assertAlmostEqual(cr.signed_volume(cr.plan_layer_faces(notched, r + 1)), cr.signed_volume(cr.plan_layer_faces(plain_roof, r + 1)), places=6)
+
+
+class Insulation(unittest.TestCase):
+    """The insulation between the rafters, a ventilated void over it."""
+
+    def test_it_fills_the_rafter_zone_up_to_the_void_over_the_whole_plan(self):
+        st = settings()  # no walls: it runs to the drawn outline all round
+        faces = cr.plan_fill_faces(st)
+        self.assertEqual(edges_of_open(faces), 0)
+        depth = (0.150 - 0.050) / math.cos(math.radians(35))
+        self.assertAlmostEqual(cr.signed_volume(faces), depth * 8 * 6, places=4)
+
+    def test_the_void_is_what_is_left_of_the_rafter_zone_above_it(self):
+        thin, thick = settings(), settings()
+        thick["fill"] = dict(thick["fill"], void=0.025)
+        ratio = cr.signed_volume(cr.plan_fill_faces(thick)) / cr.signed_volume(cr.plan_fill_faces(thin))
+        self.assertAlmostEqual(ratio, 0.125 / 0.100, places=4)
+
+    def test_it_stops_at_the_cavity_insulation_and_at_the_gable_walls(self):
+        st = walled()
+        faces = cr.plan_fill_faces(st)
+        self.assertEqual(edges_of_open(faces), 0)
+        xs = [p[0] for f in faces for p in f["outer"]]
+        ys = [p[1] for f in faces for p in f["outer"]]
+        self.assertAlmostEqual(min(xs), WALL["inner"], places=5)          # the gable walls' inner faces
+        self.assertAlmostEqual(max(xs), 8 - WALL["inner"], places=5)
+        self.assertAlmostEqual(min(ys), -0.15, places=5)                   # the cavity insulation's outer face
+        self.assertAlmostEqual(max(ys), 6.15, places=5)
+
+    def test_it_follows_the_notch_over_the_plates(self):
+        notched, plain_roof = walled(), walled()
+        plain_roof["plate"]["on"] = False
+        self.assertLess(cr.signed_volume(cr.plan_fill_faces(notched)), cr.signed_volume(cr.plan_fill_faces(plain_roof)))
+
+    def test_on_a_plan_with_valleys_each_slope_is_a_closed_solid(self):
+        for name in PLANS:
+            st = plan_settings(name, walls=True)
+            st["fill"] = dict(cr.DEFAULT_FILL)
+            shells = cr.plan_fill_shells(st)
+            self.assertGreaterEqual(len(shells), sum(len(slope["loops"]) for slope in st["slopes"]), name)  # in stretches at the notches
+            for shell in shells:
+                self.assertEqual(edges_of_open(shell), 0, name)
+                self.assertTrue(all(c == 2 for c in edges_of(shell).values()), name)  # each edge between exactly two faces
+
+    def test_switched_off_or_too_deep_a_void(self):
+        st = settings()
+        st["fill"]["on"] = False
+        self.assertEqual(cr.plan_fill_faces(st), [])
+        st["fill"].update(on=True, void=0.149)
+        self.assertTrue(cr.check(st))
+
+
+def edges_of_open(faces):
+    return cr.open_edges(faces)
+
+
+class RafterPieces(unittest.TestCase):
+    """With insulation in it, the rafter zone is drawn in pieces round the insulation, none overlapping."""
+
+    def test_the_pieces_and_the_insulation_make_up_the_rafter_zone(self):
+        for st in (settings(), walled()):
+            pieces = cr.rafter_shells(st)
+            for shell in pieces + cr.plan_fill_shells(st):
+                self.assertEqual(cr.open_edges(shell), 0)
+                self.assertTrue(all(c == 2 for c in edges_of(shell).values()))
+            total = sum(cr.signed_volume(shell) for shell in pieces) + cr.signed_volume(cr.plan_fill_faces(st))
+            self.assertAlmostEqual(total, cr.layer_volume(st, st["rafter"]), places=4)
+
+    def test_on_every_plan(self):
+        for name in PLANS:
+            st = plan_settings(name, walls=True)
+            st["fill"] = dict(cr.DEFAULT_FILL)
+            plan_whole = cr.signed_volume(cr.plan_layer_faces(st, st["rafter"]))
+            total = sum(cr.signed_volume(shell) for shell in cr.rafter_shells(st)) + cr.signed_volume(cr.plan_fill_faces(st))
+            self.assertAlmostEqual(total / plan_whole, 1.0, places=4, msg=name)

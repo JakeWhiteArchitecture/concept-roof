@@ -41,7 +41,7 @@ def walls_and_sketch(corners, pitch, overhang, gable_overhang, kinds=("eave", "g
     lapin.call("project.new", {})
     storey = lapin.model.storey()
     for name, color in (("Brick", "#b5654a"), ("Cavity insulation", "#e9d98a"), ("Blockwork", "#9a9a9a"), ("Plaster", "#e8e2d6"),
-                        ("Softwood", "#c8a46a"), ("Plasterboard", "#dcd8cf")):
+                        ("Softwood", "#c8a46a"), ("Plasterboard", "#dcd8cf"), ("Internal lining", "#cfc6b4")):
         if not any(n["name"] == name for n in cr.snapshot()["nodes"] if n["type"] == "IfcMaterial"):
             lapin.material.create(name=name, color=color)
     wall_type = cr.plain(lapin.architecture.create_wall_type(name="Cavity wall 318", layers=[
@@ -115,6 +115,12 @@ def main(name: str) -> int:
         corners = [(0, 6), (6, 6), (6, 0), (12, 0), (12, 12), (0, 12)]
         roof, st = concept(corners, 40, 0.3, 0.2, lambda st: None, kinds=("eave", "eave", "gable", "eave", "eave", "gable"),
                            corner_index=1, span=6, look=(-1, -1))
+        # Sections: A across the east wing, looking north; B along the valley, from outside the inside corner up to
+        # where the ridges meet; C square to the valley, where it runs over the rooms.
+        for title, start, end in (("Section A, across the wing", (13.0, 3.0), (5.0, 3.0)),
+                                 ("Section B, along the valley", (4.6, 4.6), (9.6, 9.6)),
+                                 ("Section C, across the valley", (10.0, 6.0), (6.0, 10.0))):
+            lapin.view.create(kind="section", name=title, start=list(start), end=list(end), depth=0.4, scale=20)
     elif name == "t-plan":
         corners = [(0, 6), (4, 6), (4, 0), (10, 0), (10, 6), (14, 6), (14, 12), (0, 12)]
         roof, st = concept(corners, 35, 0.35, 0.2, lambda st: None, kinds=["eave", "eave", "gable"] + ["eave"] * 5,
