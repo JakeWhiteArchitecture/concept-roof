@@ -52,6 +52,56 @@ def skewed(w, d, corner):
     return [(0, 0), (w, 0), (w + k, d), (k, d)]
 
 
+def arc(cx, cy, r, a0, a1, n):
+    """n + 1 points on a circle about (cx, cy), from angle a0 to a1 (degrees), as a curve is drawn: short straight sides."""
+    return [(round(cx + r * math.cos(math.radians(a0 + (a1 - a0) * i / n)), 4),
+             round(cy + r * math.sin(math.radians(a0 + (a1 - a0) * i / n)), 4)) for i in range(n + 1)]
+
+
+def polygon(n, r, start=90.0):
+    return [(round(r * math.cos(math.radians(start + 360 * i / n)), 4), round(r * math.sin(math.radians(start + 360 * i / n)), 4))
+            for i in range(n)]
+
+
+def hipped(corners):
+    return (corners, ["eave"] * len(corners))
+
+
+# Floor plans of every kind: rectilinear, polygons, and curves (drawn, as in Lapin, as short straight sides).
+SHAPES = {
+    # rectilinear
+    "Z": hipped([(0, 0), (8, 0), (8, 6), (14, 6), (14, 12), (6, 12), (6, 6), (0, 6)]),
+    "H": hipped([(0, 0), (5, 0), (5, 5), (11, 5), (11, 0), (16, 0), (16, 14), (11, 14), (11, 9), (5, 9), (5, 14), (0, 14)]),
+    "cross": hipped([(4, 0), (9, 0), (9, 4), (13, 4), (13, 9), (9, 9), (9, 13), (4, 13), (4, 9), (0, 9), (0, 4), (4, 4)]),
+    "E": hipped([(0, 0), (12, 0), (12, 4), (5, 4), (5, 6), (12, 6), (12, 10), (5, 10), (5, 12), (12, 12), (12, 16), (0, 16)]),
+    "stepped": hipped([(0, 0), (12, 0), (12, 4), (9, 4), (9, 8), (6, 8), (6, 12), (0, 12)]),
+    "thin-wing": hipped([(0, 0), (10, 0), (10, 6), (4, 6), (4, 14), (2.5, 14), (2.5, 6), (0, 6)]),
+    "L-hipped": hipped([(0, 6), (6, 6), (6, 0), (12, 0), (12, 12), (0, 12)]),
+    "Z-gabled": ([(0, 0), (8, 0), (8, 6), (14, 6), (14, 12), (6, 12), (6, 6), (0, 6)],
+                 ["eave", "eave", "eave", "gable", "eave", "eave", "eave", "gable"]),
+    "cross-gabled": ([(4, 0), (9, 0), (9, 4), (13, 4), (13, 9), (9, 9), (9, 13), (4, 13), (4, 9), (0, 9), (0, 4), (4, 4)],
+                     ["gable", "eave", "eave", "gable", "eave", "eave", "gable", "eave", "eave", "gable", "eave", "eave"]),
+    # polygons
+    "hexagon": hipped(polygon(6, 5.0)),
+    "octagon": hipped(polygon(8, 5.0, 22.5)),
+    "trapezoid": ([(0, 0), (12, 0), (10, 6), (2, 6)], ["eave", "gable", "eave", "gable"]),
+    "trapezoid-hipped": hipped([(0, 0), (12, 0), (10, 6), (2, 6)]),
+    "pentagon-irregular": hipped([(0, 0), (9, 0), (11, 5), (5, 9), (-1, 5)]),
+    "triangle": hipped([(0, 0), (12, 0), (6, 8)]),
+    "chamfered-corner": hipped([(0, 0), (10, 0), (10, 4), (8, 6), (0, 6)]),
+    "chamfered-gabled": ([(0, 0), (10, 0), (10, 4), (8, 6), (0, 6)], ["eave", "gable", "eave", "eave", "gable"]),
+    # curves
+    "circle": hipped(polygon(24, 5.0)),
+    "apse": hipped([(0, 0), (8, 0)] + arc(8, 3, 3, -90, 90, 8)[1:-1] + [(8, 6), (0, 6)]),
+    "apse-gabled": ([(0, 0), (8, 0)] + arc(8, 3, 3, -90, 90, 8)[1:-1] + [(8, 6), (0, 6)],
+                    ["eave"] + ["eave"] * 8 + ["eave", "gable"]),  # the straight side, the apse's 8 sides, the other side, the gable
+    "bay-curved": hipped([(0, 0), (10, 0), (10, 6), (7, 6)] + arc(5, 6, 2, 0, 180, 8)[1:-1] + [(3, 6), (0, 6)]),
+    "rounded-corners": hipped(arc(1, 1, 1, 180, 270, 4)[:-1] + arc(9, 1, 1, 270, 360, 4)[:-1] + arc(9, 5, 1, 0, 90, 4)[:-1]
+                              + arc(1, 5, 1, 90, 180, 4)[:-1]),
+    "bow-front": hipped([(0, 0), (12, 0), (12, 6)] + [(round(12 - 12 * i / 8, 4), round(6 + 1.2 * math.sin(math.pi * i / 8), 4)) for i in range(1, 8)] + [(0, 6)]),
+}
+
+
 BASE = {"corners": RECT, "kinds": RECT_KINDS, "pitch": 35.0, "eaves": 0.3, "gable": 0.2, "walls": "cavity", "layers": "four",
         "not_structural": (), "fill": True, "plate": True, "match": True, "cut": None, "soffit": None, "ends": None,
         "origin": (0.0, 0.0), "refuse": False}
@@ -91,6 +141,9 @@ def cases():
           case("mixed-T-timber-plywood-45", corners=T_PLAN[0], kinds=T_PLAN[1], walls="timber", layers="plywood", pitch=45.0),
           case("mixed-L-gablet-default", corners=L_PLAN[0], kinds=L_PLAN[1], walls="default", layers="default", ends=["gablet", "hip"]),
           case("mixed-low-thin-solid", pitch=15.0, layers="thin", walls="solid", eaves=0.15, gable=0.05)]
+    c += [case(f"shape-{name}", corners=corners, kinds=kinds) for name, (corners, kinds) in SHAPES.items()]
+    c += [case("shape-hexagon-default", corners=SHAPES["hexagon"][0], kinds=SHAPES["hexagon"][1], walls="default", layers="default"),
+          case("shape-circle-plywood-28", corners=SHAPES["circle"][0], kinds=SHAPES["circle"][1], layers="plywood", pitch=28.0)]
     c += [case("origin-1km", origin=(1000.0, 1000.0)),
           case("origin-400km", origin=(400000.0, 400000.0), refuse=True)]  # Lapin takes no body more than 10 km out
     return c
