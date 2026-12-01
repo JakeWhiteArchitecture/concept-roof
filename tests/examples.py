@@ -120,7 +120,9 @@ def main(name: str) -> int:
         # where the ridges meet; C square to the valley, where it runs over the rooms.
         for title, start, end in (("Section A, across the wing", (13.0, 3.0), (5.0, 3.0)),
                                  ("Section B, along the valley", (4.6, 4.6), (9.6, 9.6)),
-                                 ("Section C, across the valley", (10.0, 6.0), (6.0, 10.0))):
+                                 ("Section C, across the valley", (10.0, 6.0), (6.0, 10.0)),
+                                 # D square through the east wing's gable wall, halfway up the slope: the verge
+                                 ("Section D, through the gable", (10.5, 1.5), (10.5, -1.0))):
             lapin.view.create(kind="section", name=title, start=list(start), end=list(end), depth=0.4, scale=20)
     elif name == "l-ends":
         corners = [(0, 6), (6, 6), (6, 0), (12, 0), (12, 12), (0, 12)]
