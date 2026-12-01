@@ -24,10 +24,12 @@ Stage 1 built **a gable roof on a rectangle**; stage 2 adds the wall plates and 
 | The build-up from a Lapin roof type; layers added, removed, renamed and reordered in the wizard | Saving the edited layers back to the roof type |
 | How far each layer runs past the overhang, at the eaves and at the gables | A different detail on each edge |
 | Any plan (L, T, U, Z...): the slopes cut along Lapin's own ridges, hips and valleys, one pitch everywhere | Different pitches on one roof |
+| Each end of the building a gable, a hip, a half hip or a gablet, set in the wizard | A gablet's small gable left open (no infill) |
+| Each edge's overhang set by dragging the roof's dashed outline on the plan | |
 | Each layer cut plumb or square to the slope at the eaves | A slimmer build-up in the overhang (stage 3) |
 | A flat soffit: the pointed foot of the rafter zone cut off level | Mono-pitch roofs, and a hipped roof on a plain rectangle (stage 3) |
 | A wall plate under each eave, on a chosen skin, stopped at the gable walls and mitred where two eaves meet | "Back to sketch", to reshape the outline (stage 3) |
-| The rafter notch: a third of the rafter zone, a depth or a seat length | Half-hips and gablets (stage 3) |
+| The rafter notch: a third of the rafter zone, a depth or a seat length | A different pitch for a half hip's or a gablet's hip slope |
 | The walls cropped to the roof skin by skin, the plate's skin under the plate | Gutters |
 | Reopen a Concept Roof to change it; it is rebuilt in place | |
 
@@ -50,8 +52,32 @@ mitre under every valley and hip.
 
 ![A T: two valleys, hipped ends](docs/t-plan.png)
 
-To make an edge a gable on such a plan, set it on the roof you drew and run the tool again: the wizard's plan shows
-the slopes but does not switch edges there.
+### The ends: gable, hip, half hip or gablet
+
+Each end of the building (an edge with an eave either side, square to them, where a ridge stops) can be a **gable**,
+a **hip**, a **half hip** (a gable up to a height, a hip slope above it) or a **gablet** (a hip up to a height, a
+small gable above it), on the wizard's Roof step; the height is measured over the eaves and starts at two thirds of
+the way to the ridge. The hips where an L's wings meet are not ends and stay as they are. A half hip's gable wall is
+cut to the hip slope over it; a gablet's eave carries a wall plate like any other.
+
+![An L with a half hip at one end (left) and a gablet at the other (right); the roof hidden below](docs/half-hip-gablet.png)
+
+### Overhangs on the plan
+
+Each Concept Roof draws its edge on its storey's plan as a dashed orange outline (layer *CONCEPT ROOF OVERHANGS*),
+each side at that edge's overhang. Drag a side, or a corner, with Lapin's grips, and the roof is built again with
+that edge's overhang, as its own undo step (*concept_roof_follow regenerated*): Concept Roof saves itself into the
+project as `concept_roof_follow.py` and has Lapin run it again whenever an outline changes. The wizard's Roof step
+says which edges have overhangs of their own and can put them back.
+
+![The L's plan: the dashed overhang outline, one side dragged out to 600 mm](docs/plan-overhangs.png)
+
+- An outline keeps one corner for each corner of the roof; one with corners added or taken away is drawn again as it
+  was. A side moved at a slant takes the mean of its two ends.
+- Lapin runs the project script only where it is trusted on that computer: Concept Roof trusts it as it saves it;
+  on another computer Lapin asks once.
+
+On a plan other than a rectangle, which edges are gables comes from the roof you drew (apart from the ends above).
 
 ![The wizard's Eaves step](docs/wizard-eaves.png)
 
