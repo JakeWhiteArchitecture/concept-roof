@@ -90,7 +90,8 @@ def main() -> int:
     roof = cr.build(st)
     nodes = {n["id"]: n for n in cr.snapshot()["nodes"]}
     assert ctx["sketch"] not in nodes, "the sketch should be gone"
-    expected = sum(cr.layer_volume(st, i) for i in range(len(st["layers"])))
+    # Every layer, and the insulation in the rafter zone besides (it sits inside the zone: Lapin counts both).
+    expected = sum(cr.layer_volume(st, i) for i in range(len(st["layers"]))) + cr.signed_volume(cr.plan_fill_faces(st))
     print(f"built {roof}: volume {volume(roof):.4f} m³, expected {expected:.4f} m³")
     assert abs(volume(roof) - expected) < 0.002 * expected  # Lapin keeps a body's corners to a tenth of a millimetre or so
 
