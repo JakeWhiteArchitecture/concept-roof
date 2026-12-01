@@ -206,7 +206,7 @@ class Solids(unittest.TestCase):
         parts = cr.roof_parts(settings(), {"Clay tile": "#b0563d"})
         self.assertEqual([p["name"] for p in parts], ["Rafter zone", "Tiling zone"])
         self.assertEqual(parts[1]["color"], "#b0563d")
-        self.assertEqual(parts[0]["material"], "Softwood")
+        self.assertEqual(parts[0]["material"], "Rafter zone")  # its own material, drawn like an air space
 
 
 class Plates(unittest.TestCase):

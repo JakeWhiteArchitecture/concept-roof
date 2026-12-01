@@ -34,12 +34,18 @@ OWNER = "script:concept-roof"
 PSET = "ConceptRoof"
 
 DEFAULT_LAYERS = [  # bottom first, as Lapin lists a roof's layers
-    {"name": "Rafter zone", "material": "Softwood", "thickness": 0.150, "role": "structure"},
+    {"name": "Rafter zone", "material": "Rafter zone", "thickness": 0.150, "role": "structure"},
     {"name": "Tiling zone", "material": "Clay tile", "thickness": 0.070, "role": "finish"},
 ]
 DEFAULT_PLATE = {  # the wall plate under each eave, and the notch that seats the rafter zone on it
     "on": True, "skin": None, "width": 0.100, "depth": 0.050, "material": "Softwood",
     "notch": "third", "notch_value": 0.050,  # "third" of the rafter zone's depth, or a "depth" or a "seat" length in notch_value
+}
+# Materials Concept Roof brings with it, made in the project when it has none of that name. A rafter zone is mostly the
+# space between the rafters: it is drawn like an air space (no hatch, no fill) in sections and elevations, so the wall
+# plate, of solid timber, stands out of it where it sits in the notch.
+OWN_MATERIALS = {
+    "Rafter zone": {"color": "#e8dfcf", "graphics": {"section": {"hatch": None, "fill": None}, "elevation": {"hatch": None, "fill": None}}},
 }
 ROLE_COLORS = {"structure": "#c8a46a", "insulation": "#e9d98a", "sheathing": "#b9a37c", "membrane": "#6f7a86", "finish": "#b0563d"}
 
@@ -1252,12 +1258,34 @@ def roof_parts(st: dict, colors: dict[str, str] | None = None) -> list[dict]:
     return parts
 
 
+def own_materials(st: dict, snap: dict) -> bool:
+    """Make the materials of Concept Roof's own that the roof's layers name, where the project has none of that name;
+    one the project has (Lapin makes a material the moment a roof's layers name it) takes their look in sections and
+    elevations unless it has a look of its own there. Returns whether anything changed."""
+    have = {n["name"]: n["id"] for n in snap["nodes"] if n["type"] == "IfcMaterial"}
+    changed = False
+    for name in dict.fromkeys(layer.get("material") for layer in st["layers"]):
+        spec = OWN_MATERIALS.get(name or "")
+        if not spec:
+            continue
+        if name not in have:
+            created = plain(lapin.material.create(name=name, color=spec["color"]))
+            lapin.material.update(id=created["id"] if isinstance(created, dict) else created, **spec["graphics"])
+            changed = True
+        elif not any(kind in plain(lapin.model[have[name]].attrs) for kind in spec["graphics"]):
+            lapin.material.update(id=have[name], **spec["graphics"])
+            changed = True
+    return changed
+
+
 def build(st: dict, roof_id: str | None = None) -> str:
     """Build the roof from its settings, or rebuild `roof_id` in place. Returns the roof's id."""
     problems = check(st)
     if problems:
         raise ConceptRoofError(" ".join(problems))
     snap = snapshot()
+    if own_materials(st, snap):
+        snap = snapshot()
     colors = material_colors(snap)
     standing = {n["id"] for n in snap["nodes"]}
     frame = None if is_plan(st) else frame_of(st)

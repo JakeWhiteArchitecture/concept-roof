@@ -19,7 +19,7 @@ W, D = 8.0, 6.0
 CORNERS = [(0.0, 0.0), (W, 0.0), (W, D), (0.0, D)]
 LAYERS = [  # bottom first
     {"name": "Lining", "material": "Plasterboard", "thickness": 0.060, "role": "finish"},
-    {"name": "Rafter zone", "material": "Softwood", "thickness": 0.150, "role": "structure"},
+    {"name": "Rafter zone", "material": "Rafter zone", "thickness": 0.150, "role": "structure"},
     {"name": "Tiling zone", "material": "Clay tile", "thickness": 0.070, "role": "finish"},
 ]
 
