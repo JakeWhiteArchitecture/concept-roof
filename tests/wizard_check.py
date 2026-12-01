@@ -1,6 +1,8 @@
 """The wizard, driven by itself inside Lapin: it shows every step, changes a few answers and presses Apply.
 
-It starts a NEW project, so save your work first:   python tests/wizard_check.py [folder for screenshots]
+It starts a NEW project, so save your work first:   python tests/wizard_check.py [--l] [folder for screenshots]
+
+--l builds the roof on an L-shaped plan (a valley, a hip and two gables) instead of a rectangle.
 
 On Linux the window needs a screen (DISPLAY). CONCEPT_ROOF_PYTHON names a Python with tkinter when Lapin's has none.
 Screenshots are taken with ImageMagick's `import` when a folder is given and it is installed.
@@ -45,11 +47,13 @@ CONCEPT_ROOF_AUTOPILOT = {
 
 
 def main(argv: list[str]) -> int:
+    plan = "--l" in argv
+    argv = [a for a in argv if a != "--l"]
     folder = str(pathlib.Path(argv[0]).resolve()) if argv else ""
     if folder:
         pathlib.Path(folder).mkdir(parents=True, exist_ok=True)
     shot = ["import", "-window", "root"] if folder and shutil.which("import") else None
-    ctx = lapin_check.setup()
+    ctx = lapin_check.setup(lapin_check.L_CORNERS, lapin_check.L_KINDS) if plan else lapin_check.setup()
     head = PILOT % {"dir": folder, "shot": shot}
     if os.environ.get("DISPLAY"):
         head += f"import os; os.environ.setdefault('DISPLAY', {os.environ['DISPLAY']!r})\n"
@@ -76,13 +80,14 @@ def main(argv: list[str]) -> int:
         print("the run failed:", end.get("error"), "\n", end.get("traceback"))
         return 1
     plates = [n for n in cr.snapshot()["nodes"] if n["type"] == "IfcMember"]
-    assert len(plates) == 2, plates
+    assert len(plates) == (4 if plan else 2), plates
     roofs = [n for n in cr.snapshot()["nodes"] if n["type"] == "IfcRoof"]
     assert len(roofs) == 1 and roofs[0]["name"] == "Concept Roof", [r["name"] for r in roofs]
     st = cr.stored_settings(cr.plain(lapin.model[roofs[0]["id"]].attrs))
     assert st["eaves"]["soffit"] == "flat" and st["eaves"]["cut"][-1] == "square", st["eaves"]
     assert [layer["name"] for layer in st["layers"]] == ["Lining", "Rafter zone", "Tiling zone"], st["layers"]   # the layer added was removed again
-    assert len(st["made"]) == 2 and st["plate"]["notch"] == "third", st["plate"]
+    assert len(st["made"]) == (4 if plan else 2) and st["plate"]["notch"] == "third", st["plate"]
+    assert bool(st.get("slopes")) == plan and (not plan or len(st["slopes"]) == 4), st.get("slopes")
     assert ctx["sketch"] not in {n["id"] for n in cr.snapshot()["nodes"]}
     print(f"OK: the wizard ran through {len(os.listdir(folder)) if folder else 'its'} steps and built one Concept Roof in {end.get('seconds')} s.")
     return 0

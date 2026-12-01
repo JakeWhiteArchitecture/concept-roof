@@ -370,3 +370,95 @@ class Editing(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+PLANS = __import__("json").loads((pathlib.Path(__file__).parent / "plans.json").read_text())  # Lapin's roof preview for each plan
+
+
+def plan_settings(name, walls=False, **changes):
+    """A Concept Roof on one of the saved plans, its slopes cut from Lapin's ridges, hips and valleys."""
+    pv = PLANS[name]
+    st = cr.new_settings(pv["outline"], pv["kinds"], base_z=3.0, storey="storey", pitch=35.0, eaves_overhang=0.3, gable_overhang=0.2)
+    st["slopes"] = cr.slopes_from_lines(pv["outline"], pv["kinds"], pv["eaves"], pv["lines"])
+    st["lines"] = [x for x in pv["lines"] if x["kind"] in ("ridge", "hip", "valley")]
+    st["plate"]["on"] = walls
+    if walls:
+        st["walls"] = {f"e{k}": dict(WALL, id=f"w{k}") for k in range(len(pv["outline"]))}
+    st.update(changes)
+    cr.fit_layers(st)
+    return st
+
+
+def offset_area(outline, kinds, eave, gable):
+    """The area of an outline with its eaves pushed out by `eave` and its gables by `gable`, the corners met."""
+    lines = []
+    for k in range(len(outline)):
+        o, d, m = cr.edge_frame({"outline": outline}, k)
+        h = -(eave if kinds[k] == "eave" else gable)
+        lines.append(((o[0] + m[0] * h, o[1] + m[1] * h), d))
+    return abs(cr.signed_area([cr._meet(*lines[k - 1], *lines[k]) for k in range(len(outline))]))
+
+
+class Plans(unittest.TestCase):
+    """Roofs on L, T, U and Z plans, with valleys and hips."""
+
+    def test_a_gable_rectangle_comes_out_the_same_either_way(self):
+        flat = walled()
+        flat["eaves"]["soffit"] = "flat"
+        for st in (settings(), walled(), walled(pitch=50.0), flat):
+            plan = dict(st, slopes=cr.slopes_from_lines(st["outline"], st["kinds"], [(-0.2, -0.3), (8.2, -0.3), (8.2, 6.3), (-0.2, 6.3)],
+                                                        [{"kind": "ridge", "a": [-0.2, 3], "b": [8.2, 3]}]))
+            plan["walls"] = {f"e{k}": st["walls"][key] for key, k in (("eave_a", 0), ("gable_b", 1), ("eave_b", 2), ("gable_a", 3)) if key in st["walls"]}
+            for i in range(len(st["layers"])):
+                faces = cr.plan_layer_faces(plan, i)
+                self.assertEqual(cr.open_edges(faces), 0)
+                self.assertAlmostEqual(cr.signed_volume(faces), cr.layer_volume(st, i), places=4)
+
+    def test_slopes_are_read_from_lapins_ridges_hips_and_valleys(self):
+        self.assertEqual({name: len(plan_settings(name)["slopes"]) for name in PLANS},
+                         {"L": 4, "L-gables": 4, "L-narrow-wing": 5, "T": 6, "U": 6, "Z": 6})
+
+    def test_the_valley_of_an_l_runs_at_45_degrees(self):
+        [valley] = [x for x in plan_settings("L")["lines"] if x["kind"] == "valley"]
+        (ax, ay), (bx, by) = valley["a"], valley["b"]
+        self.assertAlmostEqual(abs(by - ay), abs(bx - ax))
+
+    def test_every_layer_is_one_closed_solid_of_the_right_size(self):
+        for name in PLANS:
+            st = plan_settings(name)
+            for i in range(len(st["layers"])):
+                faces = cr.plan_layer_faces(st, i)
+                self.assertEqual(cr.open_edges(faces), 0, f"{name}, layer {i}")
+                expected = cr.stack(st)[i][1] * offset_area(st["outline"], st["kinds"], 0.3 + st["eaves"]["proj"][i], 0.2 + st["gable"]["proj"][i])
+                self.assertAlmostEqual(cr.signed_volume(faces) / expected, 1.0, places=4, msg=f"{name}, layer {i}")
+            self.assertEqual(cr.check(st), [], name)
+
+    def test_with_walls_plates_and_notches_every_solid_closes(self):
+        for name in PLANS:
+            st = plan_settings(name, walls=True)
+            for i in range(len(st["layers"])):
+                self.assertEqual(cr.open_edges(cr.plan_layer_faces(st, i)), 0, f"{name}, layer {i}")
+            for k in cr.eave_edges(st):
+                faces = cr.plan_plate_faces(st, k)
+                self.assertIsNotNone(faces, f"{name}, plate {k}")
+                self.assertEqual(cr.open_edges(faces), 0, f"{name}, plate {k}")
+                self.assertGreater(cr.signed_volume(faces), 0)
+
+    def test_plates_meet_in_a_mitre_at_a_corner_and_stop_at_a_gable_wall(self):
+        st = plan_settings("L", walls=True)
+        valley = (6.0, 6.0)  # the L's inside corner, between eaves 2 and 3
+        ends = []
+        for k in (2, 3):
+            pts = {p[:2] for face in cr.plan_plate_faces(st, k) for p in face["outer"]}
+            ends.append({p for p in pts if abs((p[0] - valley[0]) - (p[1] - valley[1])) < 1e-5})  # on the corner's bisector
+        self.assertEqual(len(ends[0]), 2)
+        self.assertEqual(ends[0], ends[1])                       # the two plates share their mitred end
+        xs = [p[0] for face in cr.plan_plate_faces(st, 0) for p in face["outer"]]
+        self.assertAlmostEqual(max(xs), 12 - WALL["inner"], places=5)   # eave 0 stops at the gable wall's inner face
+
+    def test_the_rafter_zone_is_notched_over_the_plates(self):
+        plain_roof, notched = plan_settings("L", walls=True), plan_settings("L", walls=True)
+        plain_roof["plate"]["on"] = False
+        r = notched["rafter"]
+        self.assertLess(cr.signed_volume(cr.plan_layer_faces(notched, r)), cr.signed_volume(cr.plan_layer_faces(plain_roof, r)))
+        self.assertAlmostEqual(cr.signed_volume(cr.plan_layer_faces(notched, r + 1)), cr.signed_volume(cr.plan_layer_faces(plain_roof, r + 1)), places=6)

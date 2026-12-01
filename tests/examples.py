@@ -3,6 +3,8 @@
   turned-steep     a Concept Roof on a rectangle turned 25° on plan: 45°, 400 eaves, flat soffit, tiles cut square
   shallow-tight    a Concept Roof turned -15°: 20°, tight 150 / 50 overhangs, the notch set by a 75 mm seat
   skewed-walls     walls that meet at 70° and 110°, under Lapin's own gable roof, cropped by Solid Operations
+  l-plan           a Concept Roof on an L: 40°, gables at both wing ends, a 45° valley in the inside corner
+  t-plan           a Concept Roof on a T: 35°, two valleys meeting at the ridge, hipped ends
 
 Each saves 3D views named Overview and Corner.
 """
@@ -34,8 +36,8 @@ def skewed(w: float, d: float, corner: float) -> list[tuple[float, float]]:
     return [(0, 0), (w, 0), (w + k, d), (k, d)]
 
 
-def walls_and_sketch(corners, pitch, overhang, gable_overhang):
-    """A new project with cavity walls round the outline and a layered gable roof sketch over them (edges 0 and 2 the eaves)."""
+def walls_and_sketch(corners, pitch, overhang, gable_overhang, kinds=("eave", "gable", "eave", "gable")):
+    """A new project with cavity walls round the outline and a layered roof sketch over them, its edges of the kinds given."""
     lapin.call("project.new", {})
     storey = lapin.model.storey()
     for name, color in (("Brick", "#b5654a"), ("Cavity insulation", "#e9d98a"), ("Blockwork", "#9a9a9a"), ("Plaster", "#e8e2d6"),
@@ -53,15 +55,15 @@ def walls_and_sketch(corners, pitch, overhang, gable_overhang):
     sketch = lapin.architecture.add_roof(storey_id=storey.id, points=[list(c) for c in corners]).id
     lapin.architecture.update_roof(id=sketch, attrs={"shape": "gable", "pitch": pitch, "overhang": overhang, "gableOverhang": gable_overhang,
                                                      "structure": "none", "layers": LAYERS},
-                                   edges=[{"kind": "eave"}, {"kind": "gable"}, {"kind": "eave"}, {"kind": "gable"}])
+                                   edges=[{"kind": k} for k in kinds])
     return storey.id, walls, sketch
 
 
-def views(corners, pitch, span, corner_index=1):
+def views(corners, pitch, span, corner_index=1, look=None):
     """Overview and Corner views, looking at a corner from outside it."""
-    cx, cy = sum(p[0] for p in corners) / 4, sum(p[1] for p in corners) / 4
+    cx, cy = sum(p[0] for p in corners) / len(corners), sum(p[1] for p in corners) / len(corners)
     px, py = corners[corner_index]
-    ox, oy = px - cx, py - cy
+    ox, oy = (px - cx, py - cy) if look is None else look
     size = math.hypot(ox, oy)
     ox, oy = ox / size, oy / size
     az = math.atan2(-oy, -ox)
@@ -74,12 +76,12 @@ def views(corners, pitch, span, corner_index=1):
         lapin.view.create(kind="3d", name=name, camera=camera)
 
 
-def concept(corners, pitch, overhang, gable_overhang, tweak):
-    _, _, sketch = walls_and_sketch(corners, pitch, overhang, gable_overhang)
+def concept(corners, pitch, overhang, gable_overhang, tweak, kinds=("eave", "gable", "eave", "gable"), corner_index=1, span=None, look=None):
+    _, _, sketch = walls_and_sketch(corners, pitch, overhang, gable_overhang, kinds)
     st = cr.sketch_settings(sketch)
     tweak(st)
     roof = cr.build(st)
-    views(corners, pitch, cr.frame_of(st)["span"])
+    views(corners, pitch, span or cr.frame_of(st)["span"], corner_index=corner_index, look=look)
     return roof, st
 
 
@@ -108,6 +110,15 @@ def main(name: str) -> int:
         views(corners, 35, span)
         print(f"skewed walls under Lapin's roof, cropped with {made} cutters")
         return 0
+    elif name == "l-plan":
+        # The inside corner faces south-west, towards the camera Lapin's 3D views look from.
+        corners = [(0, 6), (6, 6), (6, 0), (12, 0), (12, 12), (0, 12)]
+        roof, st = concept(corners, 40, 0.3, 0.2, lambda st: None, kinds=("eave", "eave", "gable", "eave", "eave", "gable"),
+                           corner_index=1, span=6, look=(-1, -1))
+    elif name == "t-plan":
+        corners = [(0, 6), (4, 6), (4, 0), (10, 0), (10, 6), (14, 6), (14, 12), (0, 12)]
+        roof, st = concept(corners, 35, 0.35, 0.2, lambda st: None, kinds=["eave", "eave", "gable"] + ["eave"] * 5,
+                           corner_index=1, span=6, look=(-1, -1))
     else:
         print(__doc__)
         return 1

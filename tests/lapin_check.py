@@ -24,8 +24,15 @@ LAYERS = [  # bottom first
 ]
 
 
-def setup() -> dict:
-    """A new project: four cavity walls, and a gable roof sketch of a roof type with four layers."""
+L_CORNERS = [(0, 0), (12, 0), (12, 6), (6, 6), (6, 12), (0, 12)]
+L_KINDS = ["eave", "gable", "eave", "eave", "gable", "eave"]
+
+
+def setup(corners=None, kinds=None) -> dict:
+    """A new project: cavity walls, and a roof sketch of a roof type with four layers over them (a gable roof on a
+    rectangle unless other corners and edge kinds are given)."""
+    corners = corners or CORNERS
+    kinds = kinds or ["eave", "gable", "eave", "gable"]
     lapin.call("project.new", {})
     storey = lapin.model.storey()
     for name, color in (("Brick", "#b5654a"), ("Cavity insulation", "#e9d98a"), ("Blockwork", "#9a9a9a"), ("Plaster", "#e8e2d6"),
@@ -36,14 +43,14 @@ def setup() -> dict:
         {"material": "Brick", "thickness": 0.103, "core": False}, {"material": "Cavity insulation", "thickness": 0.100, "core": False},
         {"material": "Blockwork", "thickness": 0.100, "core": True}, {"material": "Plaster", "thickness": 0.015, "core": False}]))["id"]
     with lapin.batch("Walls") as b:
-        for (x1, y1), (x2, y2) in zip(CORNERS, CORNERS[1:] + CORNERS[:1]):
+        for (x1, y1), (x2, y2) in zip(corners, corners[1:] + corners[:1]):
             lapin.architecture.add_wall(storey_id=storey.id, x1=x1, y1=y1, x2=x2, y2=y2, height=2.7)
     walls = [r.id for r in b.results]
     lapin.architecture.set_wall_type(ids=walls, type_id=wall_type)
-    sketch = lapin.architecture.add_roof(storey_id=storey.id, points=[list(c) for c in CORNERS]).id
+    sketch = lapin.architecture.add_roof(storey_id=storey.id, points=[list(c) for c in corners]).id
     lapin.architecture.update_roof(id=sketch, attrs={"shape": "gable", "pitch": 35.0, "overhang": 0.3, "gableOverhang": 0.2,
                                                      "structure": "none", "layers": LAYERS},
-                                   edges=[{"kind": "eave"}, {"kind": "gable"}, {"kind": "eave"}, {"kind": "gable"}])
+                                   edges=[{"kind": k} for k in kinds])
     roof_type = cr.plain(lapin.architecture.create_roof_type(roof_id=sketch, name="Tiles on rafters, lined"))["id"]
     return {"storey": storey.id, "walls": walls, "sketch": sketch, "roof_type": roof_type}
 

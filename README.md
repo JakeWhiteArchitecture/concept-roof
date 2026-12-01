@@ -10,15 +10,17 @@ The full specification: <https://claude.ai/artifact/Sr4vUudJJNXCdTkWQhiPiB>
 
 ## Status: stage 2 of 3
 
-Stage 1 built **a gable roof on a rectangle**; stage 2 adds the wall plates and fits the walls to the roof.
+Stage 1 built **a gable roof on a rectangle**; stage 2 adds the wall plates and fits the walls to the roof, and
+**roofs on L, T, U and other plans, with valleys and hips**.
 
 | Done | Not yet |
 |---|---|
 | The build-up from a Lapin roof type; layers added, removed, renamed and reordered in the wizard | Saving the edited layers back to the roof type |
 | How far each layer runs past the overhang, at the eaves and at the gables | A different detail on each edge |
+| Any plan (L, T, U, Z...): the slopes cut along Lapin's own ridges, hips and valleys, one pitch everywhere | Different pitches on one roof |
 | Each layer cut plumb or square to the slope at the eaves | A slimmer build-up in the overhang (stage 3) |
-| A flat soffit: the pointed foot of the rafter zone cut off level | Mono-pitch and hipped roofs (stage 3) |
-| A wall plate under each eave, on a chosen skin, stopped at the gable walls | "Back to sketch", to reshape the outline (stage 3) |
+| A flat soffit: the pointed foot of the rafter zone cut off level | Mono-pitch roofs, and a hipped roof on a plain rectangle (stage 3) |
+| A wall plate under each eave, on a chosen skin, stopped at the gable walls and mitred where two eaves meet | "Back to sketch", to reshape the outline (stage 3) |
 | The rafter notch: a third of the rafter zone, a depth or a seat length | Half-hips and gablets (stage 3) |
 | The walls cropped to the roof skin by skin, the plate's skin under the plate | Gutters |
 | Reopen a Concept Roof to change it; it is rebuilt in place | |
@@ -29,6 +31,22 @@ subtracted, so every skin follows the slope across the wall's thickness.
 
 ![The corner with the roof hidden: every skin cut along the slope, the plate on the blockwork](docs/stage2-corner-roof-hidden.png)
 
+### Valleys and hips
+
+On any plan other than a gable rectangle, Concept Roof takes the ridges, hips and valleys of the roof you drew from
+Lapin's own roof and cuts the roof into slopes along them. With one pitch everywhere, two layers of the same depth
+meet exactly over the line between their slopes, so each layer of each slope is the same eaves section as on a
+rectangle, cut by upright planes on the valleys, hips, ridges and gables; between walls at a right angle every valley
+and hip runs at 45° on plan. Each layer comes out as one solid over the whole roof, and the wall plates meet in a
+mitre under every valley and hip.
+
+![An L: a valley in the inside corner, gables at the wing ends; the roof hidden on the right](docs/l-plan.png)
+
+![A T: two valleys, hipped ends](docs/t-plan.png)
+
+To make an edge a gable on such a plan, set it on the roof you drew and run the tool again: the wizard's plan shows
+the slopes but does not switch edges there.
+
 ![The wizard's Eaves step](docs/wizard-eaves.png)
 
 ![A Concept Roof in Lapin](docs/stage1-3d.png)
@@ -36,7 +54,8 @@ subtracted, so every skin follows the slope across the wall's thickness.
 ## Using it
 
 1. In Lapin, switch on **Preferences → Developer extras** to get the Script panel.
-2. Draw a roof on a rectangle with Lapin's **Roof** tool. This is the sketch: only its outline, pitch and overhangs matter.
+2. Draw a roof with Lapin's **Roof** tool, on a rectangle or any other plan, and set which edges are gables. This is the
+   sketch: only its outline, edges, pitch and overhangs matter.
 3. Select the sketch. (With nothing selected, the tool takes the only roof in the model.)
 4. Paste `concept_roof.py` into the Script panel and press **Run**.
 5. Work through the wizard and press **Apply**. The roof is built, the walls are attached and the sketch is removed,
@@ -93,6 +112,8 @@ python tests/lapin_check.py
 python tests/wizard_check.py screenshots
 ```
 
+`--l` runs the wizard on an L-shaped plan instead.
+
 All three pass on a development build of Lapin on Linux (lapin-pro commit `4a46f41`, 1 December 2026).
 
 Example roofs to look at, each in a new project with 3D views named Overview and Corner:
@@ -103,8 +124,9 @@ python tests/examples.py turned-steep
 
 `turned-steep` is a Concept Roof on a rectangle turned 25° on plan (45°, 400 mm eaves, flat soffit, tiles cut
 square); `shallow-tight` one turned the other way (20°, tight 150 / 50 mm overhangs, the notch set by a 75 mm seat);
-`skewed-walls` walls meeting at 70° and 110° under Lapin's own gable roof, cropped by Solid Operations. Each builds
-and crops its walls in under a second.
+`skewed-walls` walls meeting at 70° and 110° under Lapin's own gable roof, cropped by Solid Operations; `l-plan` an L
+with a valley and gables at the wing ends; `t-plan` a T with two valleys and hipped ends. Each builds and crops its
+walls in one to two seconds.
 
 **Not yet tried:** the wizard on Windows or macOS, in the desktop app, from a button in **My tools**, or installed
 from the Lapin Extensions catalogue.
