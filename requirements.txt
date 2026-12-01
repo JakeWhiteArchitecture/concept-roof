@@ -1,2 +1,2 @@
 # Concept Roof needs Solid Operations to fit walls to the roof (pinned to a commit: release tags could not be pushed).
-solid-operations @ git+https://github.com/JakeWhiteArchitecture/solid-operations@dc705f8a44027414e0c3c9d9e2247edce4870214
+solid-operations @ git+https://github.com/JakeWhiteArchitecture/solid-operations@e1964fdd4947447d7efe04f1507e109bc897faeb

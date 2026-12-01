@@ -2250,6 +2250,108 @@ def find_walls(st: dict, wall_ids: list[str] | None, snap: dict | None = None) -
         st["walls"] = {}
 
 
+STRAIGHT = 1e-5  # a corner nearer than this (metres) to the line through its neighbours is on that line
+
+
+def for_lapin(faces: list[dict]) -> list[dict]:
+    """The faces as Lapin closes them: a face that is not plainly convex, or has corners on a straight run of its edge,
+    sent as triangles that put no corner on a straight edge. Lapin triangulates a face itself, and a corner a hair inside
+    a straight run (where the micrometre rounding puts it at some pitches) turns its face inside out there: its solid
+    does not close. A convex face with no such corner goes as it is."""
+    out = []
+    for face in faces:
+        pts = face["outer"]
+        if len(pts) <= 3 or (_convex(pts) and not _straight_corners(pts)):
+            out.append(face)
+        else:
+            out += [{"outer": t} for t in _triangles(pts)]
+    return out
+
+
+def _flat2(pts: list) -> tuple[list, float]:
+    """The polygon on the plane it lies in, as (u, v), and its orientation there (+1 anticlockwise)."""
+    plane = _plane_of(pts)
+    n = plane[0] if plane else (0.0, 0.0, 1.0)
+    drop = max(range(3), key=lambda c: abs(n[c]))
+    keep = [c for c in range(3) if c != drop]
+    flat = [(p[keep[0]], p[keep[1]]) for p in pts]
+    return flat, (1.0 if signed_area(flat) >= 0 else -1.0)
+
+
+def _off_line(a, b, c) -> float:
+    """How far b lies from the line through a and c (in space)."""
+    ac = (c[0] - a[0], c[1] - a[1], c[2] - a[2])
+    ab = (b[0] - a[0], b[1] - a[1], b[2] - a[2])
+    cross = (ac[1] * ab[2] - ac[2] * ab[1], ac[2] * ab[0] - ac[0] * ab[2], ac[0] * ab[1] - ac[1] * ab[0])
+    size = math.sqrt(ac[0] ** 2 + ac[1] ** 2 + ac[2] ** 2)
+    return math.sqrt(cross[0] ** 2 + cross[1] ** 2 + cross[2] ** 2) / size if size > 0 else 0.0
+
+
+def _straight_corners(pts: list) -> bool:
+    return any(_off_line(pts[k - 1], pts[k], pts[(k + 1) % len(pts)]) < STRAIGHT for k in range(len(pts)))
+
+
+def _convex(pts: list) -> bool:
+    flat, sense = _flat2(pts)
+    n = len(flat)
+    for k in range(n):
+        (ax, ay), (bx, by), (cx, cy) = flat[k - 1], flat[k], flat[(k + 1) % n]
+        if ((bx - ax) * (cy - by) - (by - ay) * (cx - bx)) * sense <= 0:
+            return False
+    return True
+
+
+def _triangles(pts: list) -> list[list[tuple]]:
+    """A flat polygon in triangles, none with a corner on a straight run of an edge: the polygon's real corners cut into
+    ears, and each ear holding corners on a straight run fanned from a point inside it."""
+    n = len(pts)
+    flat, sense = _flat2(pts)
+    corner = [k for k in range(n) if _off_line(pts[k - 1], pts[k], pts[(k + 1) % n]) >= STRAIGHT]
+    if len(corner) < 3:
+        return [list(pts)]
+
+    def cross(a, b, c):
+        return ((flat[b][0] - flat[a][0]) * (flat[c][1] - flat[a][1]) - (flat[b][1] - flat[a][1]) * (flat[c][0] - flat[a][0])) * sense
+
+    def inside(p, a, b, c):
+        return cross(a, b, p) > 0 and cross(b, c, p) > 0 and cross(c, a, p) > 0
+    ring, ears = list(corner), []
+    guard = 0
+    while len(ring) > 3 and guard < 10 * n:
+        guard += 1
+        for j in range(len(ring)):
+            a, b, c = ring[j - 1], ring[j], ring[(j + 1) % len(ring)]
+            if cross(a, b, c) <= 0:
+                continue  # not convex there
+            if any(inside(q, a, b, c) for q in ring if q not in (a, b, c)):
+                continue
+            ears.append((a, b, c))
+            ring.pop(j)
+            break
+        else:
+            return [list(pts)]  # could not cut it: leave the face as it was
+    ears.append(tuple(ring))
+
+    def run(i, j):  # the polygon's corners from i to j along its outline, both ends included
+        out, k = [i], i
+        while k != j:
+            k = (k + 1) % n
+            out.append(k)
+        return out
+    edges_of_polygon = {(corner[k], corner[(k + 1) % len(corner)]) for k in range(len(corner))}
+    out = []
+    for a, b, c in ears:
+        loop = []
+        for i, j in ((a, b), (b, c), (c, a)):
+            loop += run(i, j)[:-1] if (i, j) in edges_of_polygon else [i]
+        if len(loop) == 3:
+            out.append([pts[k] for k in loop])
+            continue
+        mid = tuple(round(sum(pts[k][c_] for k in (a, b, c)) / 3, 6) for c_ in range(3))
+        out += [[mid, pts[loop[k]], pts[loop[(k + 1) % len(loop)]]] for k in range(len(loop))]
+    return out
+
+
 def roof_parts(st: dict, colors: dict[str, str] | None = None) -> list[dict]:
     """The roof as Lapin takes it: one part per layer, each a closed solid of its own material."""
     frame = None if is_plan(st) else frame_of(st)
@@ -2320,7 +2422,7 @@ def build(st: dict, roof_id: str | None = None, follow: bool = True) -> str:
     colors = material_colors(snap)
     standing = {n["id"] for n in snap["nodes"]}
     frame = None if is_plan(st) else frame_of(st)
-    parts = roof_parts(st, colors)
+    parts = [dict(part, faces=for_lapin(part["faces"])) for part in roof_parts(st, colors)]
     if roof_id:
         lapin.set_body(roof_id, {"parts": parts})
     else:
@@ -2341,7 +2443,7 @@ def build(st: dict, roof_id: str | None = None, follow: bool = True) -> str:
         old = plates.get(key) if plates.get(key) in standing else None
         if faces:
             material = st["plate"].get("material") or "Softwood"
-            body = {"parts": [{"name": "Wall plate", "material": material, "color": colors.get(material) or ROLE_COLORS["structure"], "faces": faces}]}
+            body = {"parts": [{"name": "Wall plate", "material": material, "color": colors.get(material) or ROLE_COLORS["structure"], "faces": for_lapin(faces)}]}
             if old:
                 lapin.set_body(old, body)
             else:

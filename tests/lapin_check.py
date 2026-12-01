@@ -91,7 +91,7 @@ def volume(element: str) -> float:
 
 def wall_tops(walls: list[str]) -> list[float]:
     """Each wall's highest point: at its inner face for an eaves wall, at the ridge for a gable wall."""
-    return [round(cr.plain(lapin.measure(f"element.{w}.bbox"))[1][2], 3) for w in walls]
+    return [round(cr.so.box_of(w)[1][2], 3) for w in walls]
 
 
 def skin_top(wall: str, y: float) -> float:
@@ -100,7 +100,7 @@ def skin_top(wall: str, y: float) -> float:
 
 
 def bbox(element: str) -> list[list[float]]:
-    return cr.plain(lapin.measure(f"element.{element}.bbox"))
+    return cr.so.box_of(element)
 
 
 def main() -> int:

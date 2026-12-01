@@ -491,6 +491,29 @@ class Plans(unittest.TestCase):
         self.assertAlmostEqual(cr.signed_volume(cr.plan_layer_faces(notched, r + 1)), cr.signed_volume(cr.plan_layer_faces(plain_roof, r + 1)), places=6)
 
 
+class ForLapin(unittest.TestCase):
+    def test_awkward_faces_go_as_triangles_with_no_corner_on_a_straight_edge(self):
+        st = walled(pitch=22.5, layers=[{"name": "Plasterboard", "thickness": 0.015, "role": "finish"},
+                                        {"name": "Lining", "thickness": 0.060, "role": "finish"},
+                                        {"name": "Rafter zone", "thickness": 0.150, "role": "structure"},
+                                        {"name": "Tiling zone", "thickness": 0.070, "role": "finish"}], rafter=2)
+        st["fill"] = dict(cr.DEFAULT_FILL, on=True)
+        for part in cr.roof_parts(st):
+            faces = cr.for_lapin(part["faces"])
+            self.assertTrue(all(c == 2 for c in edges_of(faces).values()), part["name"])     # still closed
+            self.assertAlmostEqual(cr.signed_volume(faces), cr.signed_volume(part["faces"]), places=9)
+            for f in faces:
+                pts = f["outer"]
+                if len(pts) > 3:   # left whole: convex, every corner a corner
+                    self.assertTrue(cr._convex(pts) and not cr._straight_corners(pts))
+                else:
+                    self.assertGreater(cr._area3(pts), 1e-9)
+
+    def test_a_plain_convex_face_is_left_as_it_is(self):
+        square = [{"outer": [(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)]}]
+        self.assertEqual(cr.for_lapin(square), square)
+
+
 class PlateRules(unittest.TestCase):
     BRICK = {"id": "w", "outer": -0.145, "inner": 0.14, "skins": [
         {"name": "Render", "h0": -0.145, "h1": -0.125, "core": False}, {"name": "Brick", "h0": -0.125, "h1": 0.125, "core": True},
