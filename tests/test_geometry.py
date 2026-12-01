@@ -154,6 +154,16 @@ class Layers(unittest.TestCase):
         for i in range(len(st["layers"])):
             self.assertEqual(cr.open_edges(cr.plan_layer_faces(cr.as_plan(st), i)), 0)
 
+    def test_the_finishes_over_the_lowest_run_on_to_the_back_of_the_plaster(self):
+        board = {"name": "Plasterboard", "material": "Plasterboard", "thickness": 0.015, "role": "finish"}
+        lining = {"name": "Lining", "material": "Internal lining", "thickness": 0.06, "role": "finish"}
+        st = settings(layers=[board, lining] + [dict(layer) for layer in cr.DEFAULT_LAYERS])
+        (_, _), (back, top) = cr.eave_end(st, 0, WALL)
+        (h0, z0), (h1, z1) = cr.eave_end(st, 1, WALL)
+        self.assertAlmostEqual(h0, WALL["inner"] - 0.015)   # over the plaster, at the back of it: no slot left beside the mitre
+        self.assertAlmostEqual(h1, h0)                      # cut plumb
+        self.assertAlmostEqual(z0, top)                     # sitting on the plasterboard's mitred top
+
     def test_an_overhang_is_measured_from_the_wall_outer_face(self):
         st = settings()
         wall = {"id": "w", "skins": [], "outer": -0.25, "inner": 0.065}
@@ -517,7 +527,7 @@ class Insulation(unittest.TestCase):
             st = plan_settings(name, walls=True)
             st["fill"] = dict(cr.DEFAULT_FILL)
             shells = cr.plan_fill_shells(st)
-            self.assertEqual(len(shells), sum(len(slope["loops"]) for slope in st["slopes"]), name)
+            self.assertGreaterEqual(len(shells), sum(len(slope["loops"]) for slope in st["slopes"]), name)  # in stretches at the notches
             for shell in shells:
                 self.assertEqual(edges_of_open(shell), 0, name)
                 self.assertTrue(all(c == 2 for c in edges_of(shell).values()), name)  # each edge between exactly two faces

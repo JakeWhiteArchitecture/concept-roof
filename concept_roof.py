@@ -50,8 +50,8 @@ OWN_MATERIALS = {
     "Softwood": {"color": "#c8a46a", "graphics": {"section": {"hatch": "WOOD", "hatchScale": 0.3}}},
     # Lapin's batt symbol, drawn along the layer whichever way a section cuts it (a plain pattern is lined up with the
     # roof and can miss a sloping band altogether).
-    # Its bands do not join: where two slopes' bands meet at a ridge or valley Lapin would try to run one batt round the
-    # corner, and draws them nearly blank.
+    # Lapin's batt symbol. Its bands join no other: where two slopes' bands meet at a ridge or valley Lapin would try to
+    # run one batt round the corner, and draws them nearly blank.
     "Mineral wool insulation": {"color": "#e9d98a", "graphics": {"section": {"hatch": "BATT"}, "joins": False}},
 }
 DEFAULT_FILL = {  # insulation between the rafters: from the rafter zone's underside up to a ventilated void under its top
@@ -280,12 +280,13 @@ def eave_end(st: dict, i: int, wall: dict | None = None) -> list[tuple[float, fl
     def z_under(h: float) -> float:
         return h * tan + under
 
-    if i < st["rafter"]:  # a layer under the rafter zone stops at the wall's inner face
+    if i < st["rafter"]:  # a layer under the rafter zone stops at the wall
         h = (wall["inner"] if wall else 0.0) - proj
-        finish = inner_finish(wall) if i == 0 else None
-        if finish:  # the internal finish mitres with the wall's own: from the wall's face up to the back of its finish
+        finish = inner_finish(wall)
+        if finish and i == 0:  # the lowest mitres with the wall's own finish: from the wall's face up to the back of it
             back = h - finish
             return [(h, z_under(h)), (back, z_under(back) + plumb)]
+        h -= finish  # the others run on over the wall's finish to the back of it, so nothing is left open over the mitre
         return [(h, z_under(h)), (h, z_under(h) + plumb)]
     h = (wall["outer"] if wall else 0.0) - (st["eaves_overhang"] + proj)
     if st["eaves"]["cut"][i] == "square":
@@ -1047,8 +1048,10 @@ def plan_fill_shells(st: dict) -> list[list[dict]]:
     if not (st.get("fill") or {}).get("on"):
         return []
     plan = as_plan(st)
-    shells = [weld(slope_layer_faces(plan, {"eave": slope["eave"], "loops": [loop]}, plan["rafter"], fill=True))
-              for slope in plan["slopes"] for loop in slope["loops"]]  # and a piece of a slope that only touches another at a point, alone
+    shells = []
+    for slope in plan["slopes"]:
+        for loop in slope["loops"]:  # and a piece of a slope that only touches another at a point, alone
+            shells.append(weld(slope_layer_faces(plan, {"eave": slope["eave"], "loops": [loop]}, plan["rafter"], fill=True)))
     return [shell for shell in shells if shell]
 
 
