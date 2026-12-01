@@ -424,8 +424,9 @@ def layer_run(st: dict, i: int, frame: dict | None = None) -> tuple[float, float
     proj = st["gable"]["proj"][i]
     walls = st.get("walls", {})
     a, b = walls.get("gable_a"), walls.get("gable_b")
-    if i < st["rafter"]:
-        return (a["inner"] if a else 0.0) - proj, frame["length"] - (b["inner"] if b else 0.0) + proj
+    if i < st["rafter"]:  # the lowest is mitred with the plaster (gable_mitres), the ones over it run to its back
+        fa, fb = (inner_finish(a), inner_finish(b)) if i > 0 else (0.0, 0.0)
+        return (a["inner"] if a else 0.0) - proj - fa, frame["length"] - (b["inner"] if b else 0.0) + proj + fb
     out = st["gable_overhang"] + proj
     return (a["outer"] if a else 0.0) - out, frame["length"] - (b["outer"] if b else 0.0) + out
 
@@ -835,19 +836,48 @@ def gable_reach(st: dict, i: int, wall: dict | None, key: str | None = None) -> 
     """Where a layer ends at a gable, measured in from the gable's outline: the overhang past the wall's outer face,
     or, for a layer under the rafter zone, stopped at the wall's inner face."""
     proj = st["gable"]["proj"][i]
-    if i < st["rafter"]:
-        return (wall["inner"] if wall else 0.0) - proj
+    if i < st["rafter"]:  # the lowest is mitred with the plaster (gable_mitres), the ones over it run to its back
+        return (wall["inner"] if wall else 0.0) - proj - (inner_finish(wall) if i > 0 and "skins" in (wall or {}) else 0.0)
     return (wall["outer"] if wall else 0.0) - (overhang_of(st, key, "gable") + proj)
 
 
-def slope_regions(st: dict, slope: dict, i: int, h_out: float, reach=None) -> list[list]:
+GABLET_INFILL = 0.100  # how thick the panel closing a gablet's small gable is
+
+
+def gablet_shift(st: dict, i: int, fill: bool) -> float:
+    """How far past a gablet's face (outward, metres) layer i of the slopes beside it runs: as at a gable, the rafter
+    zone and what is over it run past by the gable overhang and their own gable projection; what is under it, and the
+    insulation, stop at the infill panel's inner face."""
+    if fill:
+        return -GABLET_INFILL
+    return -gable_reach(st, i, {"outer": 0.0, "inner": GABLET_INFILL})
+
+
+def gablet_clip(st: dict, i: int) -> float:
+    """How far beyond a hip a slope's layer i must be, on plan, to clear the top of the hip slope under its verge."""
+    rad = math.radians(st["pitch"])
+    under, _ = stack(st)[i]
+    top = sum(stack(st)[-1])  # the build-up's top, plumb over the rafter zone's underside
+    return (top - under + 0.002) / math.tan(rad)
+
+
+def slope_regions(st: dict, slope: dict, i: int, h_out: float, reach=None, fill: bool = False) -> list[list]:
     """A slope's plan for layer i: its eave pushed out to h_out (the section ends the layer there), its gables at the
-    layer's own gable reach (or at reach(wall)), its ridges, hips and valleys where they are."""
+    layer's own gable reach (or at reach(wall)), its ridges, hips and valleys where they are; a gablet's face moved to
+    the layer's verge (fill: the insulation's)."""
     walls = st.get("walls") or {}
     out = []
     for loop in slope["loops"]:
         lines = []
+        verge = {}  # the gablet edges this slope runs past: index -> (the face line, its end's frame)
         for e in loop:
+            if e["kind"] == "line" and e.get("line") == "gablet" and e.get("end") is not None and slope["eave"] != e["end"]:
+                a, b = e["a"], e["b"]
+                _, _, mk = edge_frame(st, e["end"])
+                shift = gablet_shift(st, i, fill)
+                lines.append(((a[0] - mk[0] * shift, a[1] - mk[1] * shift), (b[0] - a[0], b[1] - a[1]), True))
+                verge[len(lines) - 1] = (shift, (tuple(a), (b[0] - a[0], b[1] - a[1])), e["end"])
+                continue
             if e["kind"] in ("eave", "verge", "raised"):
                 o, d, m = edge_frame(st, e["edge"])
                 key = f"e{e['edge']}"
@@ -860,6 +890,16 @@ def slope_regions(st: dict, slope: dict, i: int, h_out: float, reach=None) -> li
         poly = []
         for k in range(len(loop)):
             (p1, d1, moves1), (p2, d2, moves2) = lines[k - 1], lines[k]
+            here = verge.get(k) if loop[k - 1].get("line") == "hip" else None
+            back = verge.get((k - 1) % len(loop)) if loop[k].get("line") == "hip" else None
+            # From a hip onto a gablet's face (or back): the hip's top on the face is always a corner, so the hip's
+            # upright face matches the hip slope's beside it; past it, round the hip slope under a verge.
+            if here:
+                poly += _round_hip(st, i, (p1, d1), here) if here[0] > 0 else _face_turn(st, (p1, d1), here)
+                continue
+            if back:
+                poly += (_round_hip(st, i, (p2, d2), back) if back[0] > 0 else _face_turn(st, (p2, d2), back))[::-1]
+                continue
             if not moves1 and not moves2:
                 poly.append((loop[k]["a"][0], loop[k]["a"][1]))
             else:
@@ -870,6 +910,31 @@ def slope_regions(st: dict, slope: dict, i: int, h_out: float, reach=None) -> li
         if len(poly) >= 3 and abs(signed_area(poly)) > 1e-9:
             out.append(anticlockwise(poly))
     return out
+
+
+def _face_turn(st: dict, hip: tuple, verge: tuple) -> list:
+    """From a hip onto a gablet's face moved back into the roof: the hip's top on the face, then on along the hip."""
+    shift, (face_point, face_dir), end = verge
+    _, _, mk = edge_frame(st, end)
+    top = _meet(hip[0], hip[1], face_point, face_dir)
+    moved = _meet(hip[0], hip[1], (face_point[0] - mk[0] * shift, face_point[1] - mk[1] * shift), face_dir)
+    return [pt for pt in (top, moved) if pt]
+
+
+def _round_hip(st: dict, i: int, hip: tuple, verge: tuple) -> list:
+    """Where a slope's plan turns from a hip onto a gablet's verge, the corners in order: the hip's top on the gablet's
+    face, then along the face to where the layer clears the hip slope under it, then out to the verge."""
+    shift, (face_point, face_dir), end = verge
+    _, _, mk = edge_frame(st, end)
+    top = _meet(hip[0], hip[1], face_point, face_dir)
+    if top is None:
+        return []
+    c = gablet_clip(st, i)
+    clear = ((top[0] - mk[0] * c, top[1] - mk[1] * c), hip[1])  # parallel to the hip, c further onto the hip slope
+    out_line = ((face_point[0] - mk[0] * shift, face_point[1] - mk[1] * shift), face_dir)
+    p = _meet(clear[0], clear[1], face_point, face_dir)
+    q = _meet(clear[0], clear[1], out_line[0], out_line[1])
+    return [pt for pt in (top, p, q) if pt]
 
 
 def slope_section(st: dict, i: int, key: str, h_far: float, notch: str = "cut", raised: bool = False) -> list[tuple[float, float]]:
@@ -950,9 +1015,9 @@ def plan_plate_faces(st: dict, k: int) -> list[dict] | None:
 
 
 def fill_stop(wall: dict | None) -> float:
-    """Where the insulation between the rafters stops at an eave, in from the outline: at the outer face of the wall's
-    own insulation (so the two meet over the head of the wall), else at the wall's inner face; the overhang beyond is
-    left open, to ventilate the void over the insulation."""
+    """Where the insulation between the rafters stops at an eave or a gable, in from the outline: at the outer face of
+    the wall's own insulation (so the two meet over the head of the wall), else at the wall's inner face; the overhang
+    or barge beyond is left open."""
     if not wall:
         return 0.0
     insulating = [skin for skin in wall["skins"] if "insulation" in skin["name"].lower()]
@@ -1002,7 +1067,7 @@ def slope_layer_faces(st: dict, slope: dict, i: int, fill: bool = False) -> list
     frame = edge_frame(st, k)
     end = eave_end(st, i, (st.get("walls") or {}).get(key), key)
     h_out = min(h for h, _ in end) - 0.05
-    regions = slope_regions(st, slope, i, h_out, reach=(lambda wall: wall["inner"] if wall else 0.0) if fill else None)
+    regions = slope_regions(st, slope, i, h_out, reach=fill_stop if fill else None, fill=fill)
     if not regions:
         return []
     h_far = max(h_of(frame, p) for r in regions for p in r) + 0.1
@@ -1013,9 +1078,8 @@ def slope_layer_faces(st: dict, slope: dict, i: int, fill: bool = False) -> list
         return fill_cut(st, key, whole) if fill else whole
 
     plate = plate_of(st, key) if i == st["rafter"] and up is None else None
-    if not plate or fill:
-        # The insulation stops at the gable walls' inner faces, where the plates stop too: it lies over them all along.
-        part = section("cut" if plate else "line")
+    if not plate:
+        part = section("line")
         return sweep(part, regions, frame, z0) if len(part) >= 3 else []
     bands = []  # where the notch stops: the plates' ends at the gable walls, each kept towards its plate
     for e in (e for loop in slope["loops"] for e in loop if e["kind"] == "eave"):
@@ -1042,6 +1106,8 @@ def slope_layer_faces(st: dict, slope: dict, i: int, fill: bool = False) -> list
         return []
     faces = sweep(cut, cut_regions, frame, z0, skip=on_band) + sweep(line, line_regions, frame, z0, skip=on_band)
     triangle = notch_points(st, key)  # the notch's own end, where the plate stops
+    if fill:
+        triangle = fill_cut(st, key, triangle)
     for region in line_regions:
         region = anticlockwise(region)
         for j in range(len(region)):
@@ -1120,10 +1186,15 @@ def _rafter_pieces(st: dict, slope: dict) -> list[list[dict]]:
     h_far = max(h_of(frame, p) for r in regions for p in r) + 0.1
     z0 = st["base_z"] + (up or 0.0)
     inside, strips = list(regions), []  # inside the gable walls' inner faces (where the insulation is), and beyond them
-    for e in (e for loop in slope["loops"] for e in loop if e["kind"] in ("verge", "raised")):
-        gf = edge_frame(st, e["edge"])
-        wall = walls.get(f"e{e['edge']}")
-        reach = wall["inner"] if wall else 0.0
+    for e in (e for loop in slope["loops"] for e in loop if e["kind"] in ("verge", "raised")
+              or (e.get("line") == "gablet" and e.get("end") is not None and e["end"] != k)):
+        if e["kind"] == "line":  # a gablet's face: the insulation stops at the infill's inner face
+            gf = edge_frame(st, e["end"])
+            reach = h_of(gf, e["a"]) + GABLET_INFILL
+        else:
+            gf = edge_frame(st, e["edge"])
+            wall = walls.get(f"e{e['edge']}")
+            reach = fill_stop(wall) if e["kind"] == "verge" else (wall["inner"] if wall else 0.0)
         _, _, (mx, my) = gf
         along = (my, -mx)  # down the line with its inside on the left
         strips += clip_half(inside, lambda p, gf=gf, reach=reach: reach - h_of(gf, p), (-along[0], -along[1]))
@@ -1137,10 +1208,134 @@ def _rafter_pieces(st: dict, slope: dict) -> list[list[dict]]:
     stop = fill_stop(walls.get(key))
     outside = _sh(whole, stop, False)                                          # the overhang, the whole depth
     void = _clip(_sh(whole, stop, True), lambda h, z: z - (h * tan + top))     # over the insulation
-    shells = [weld(sweep(part, inside, frame, z0)) for part in (outside, void) if len(part) >= 3 and inside]
-    if strips:
-        shells.append(weld(sweep(slope_section(st, i, key, h_far, "line", raised=up is not None), strips, frame, z0)))
+    air = join_sections(outside, void, stop)  # one airspace: the overhang and the void over the insulation, unbroken
+    if air is None:  # they do not meet in one edge: two solids, as they are
+        shells = [weld(sweep(part, inside, frame, z0)) for part in (outside, void) if len(part) >= 3 and inside]
+        if strips:
+            shells.append(weld(sweep(slope_section(st, i, key, h_far, "line", raised=up is not None), strips, frame, z0)))
+        return shells
+    faces = sweep(air, inside, frame, z0) if inside else []
+    if strips:  # past the gable walls the whole depth is air: the same airspace, and what fills the insulation's place
+        line = slope_section(st, i, key, h_far, "line", raised=up is not None)
+        filler = _clip(_sh(line, stop, True), lambda h, z: (h * tan + top) - z)
+        faces += sweep(air, strips, frame, z0)
+        if len(filler) >= 3:
+            faces += sweep(filler, strips, frame, z0)
+    shell = cancel(weld(faces))
+    return [shell] if shell else []
+
+
+def gable_mitres(st: dict) -> list[list[dict]]:
+    """Where the lowest internal finish meets a gable wall's plaster, a wedge of it over the plaster, so the two meet in
+    a mitre (as at the eaves): from the wall's inner face at the finish's underside to the back of the plaster at its
+    top, along the gable. A closed solid for each gable of each slope."""
+    if st["rafter"] == 0:
+        return []
+    plan = as_plan(st)
+    walls = plan.get("walls") or {}
+    tan = math.tan(math.radians(plan["pitch"]))
+    under, plumb = stack(plan)[0]
+    out = []
+    for slope in plan["slopes"]:
+        if slope.get("raised") is not None:
+            continue
+        ef = edge_frame(plan, slope["eave"])
+        key_e = f"e{slope['eave']}"
+        h_start = eave_end(plan, 0, walls.get(key_e), key_e)[0][0]  # where the finish starts at the eave, its underside
+        regions = slope_regions(plan, slope, 0, h_start - 0.05)
+        for e in (e for loop in slope["loops"] for e in loop if e["kind"] == "verge"):
+            wall = walls.get(f"e{e['edge']}")
+            finish = inner_finish(wall)
+            if not finish:
+                continue
+            gf = edge_frame(plan, e["edge"])
+            line = gable_reach(plan, 0, wall, f"e{e['edge']}")
+            ends = [p for r in regions for p in r if abs(h_of(gf, p) - line) < 1e-6]
+            if len(ends) < 2:
+                continue
+            p0, p1 = min(ends, key=lambda p: h_of(ef, p)), max(ends, key=lambda p: h_of(ef, p))
+            h0, h1 = h_of(ef, p0), h_of(ef, p1)
+            if h1 - h_start < 0.05:
+                continue
+            t = (h_start - h0) / (h1 - h0) if h1 - h0 > 1e-9 and h_start > h0 else 0.0
+            p0 = (p0[0] + (p1[0] - p0[0]) * t, p0[1] + (p1[1] - p0[1]) * t)
+            _, _, mg = gf
+
+            def at(p, top: bool, back: bool):
+                q = (p[0] - mg[0] * finish, p[1] - mg[1] * finish) if back else p
+                return (round(q[0], 6), round(q[1], 6), round(plan["base_z"] + h_of(ef, q) * tan + under + (plumb if top else 0.0), 6))
+            a0, b0, c0 = at(p0, False, False), at(p0, True, False), at(p0, True, True)
+            a1, b1, c1 = at(p1, False, False), at(p1, True, False), at(p1, True, True)
+            faces = [{"outer": [a0, b0, c0]}, {"outer": [a1, c1, b1]},
+                     {"outer": [a0, a1, b1, b0]}, {"outer": [b0, b1, c1, c0]}, {"outer": [c0, c1, a1, a0]}]
+            out.append(outward(faces))
+    return out
+
+
+def plan_gablet_infills(st: dict) -> list[list[dict]]:
+    """The panel closing each gablet's small gable, as closed solids: GABLET_INFILL thick behind its face, from the top
+    of the hip slope under it up to the underside of the rafter zone of the slopes over it."""
+    if not is_plan(st):
+        return []
+    rad = math.radians(st["pitch"])
+    tan = math.tan(rad)
+    under_r = stack(st)[st["rafter"]][0]
+    top = sum(stack(st)[-1])
+    by_end: dict = {}
+    for slope in st["slopes"]:
+        for loop in slope["loops"]:
+            for e in loop:
+                if e.get("line") != "gablet" or e.get("end") is None or e["end"] == slope["eave"]:
+                    continue
+                k = e["end"]
+                _, _, mk = edge_frame(st, k)
+                a, b = e["a"], e["b"]
+                t = GABLET_INFILL
+                quad = [tuple(a), tuple(b), (b[0] + mk[0] * t, b[1] + mk[1] * t), (a[0] + mk[0] * t, a[1] + mk[1] * t)]
+                frame = edge_frame(st, slope["eave"])
+                z_b = h_of(edge_frame(st, k), a) * tan + top
+                h0 = (z_b - under_r) / tan
+                h_far = max(h_of(frame, q) for q in quad) + 0.1
+                if h_far - 0.1 <= h0 + 1e-6:
+                    continue
+                section = [(h0, z_b), (h_far, z_b), (h_far, h_far * tan + under_r)]
+                by_end.setdefault(k, []).extend(sweep(section, [quad], frame, st["base_z"]))
+    shells = []
+    for faces in by_end.values():
+        shell = cancel(weld(faces))
+        if shell and not open_edges(shell):
+            shells.append(shell)
     return shells
+
+
+def join_sections(a: list, b: list, h: float) -> list | None:
+    """Two sections (h, z) that meet along the upright line at h, as one: the shorter's edge on that line is a part of
+    the longer's, which is split to match; the two are then spliced there. None where they do not meet so."""
+    a, b = anticlockwise(a), anticlockwise(b)
+    if len(a) < 3 or len(b) < 3:
+        return None
+
+    def on_line(ring):
+        return [k for k in range(len(ring)) if abs(ring[k][0] - h) < 1e-9 and abs(ring[(k + 1) % len(ring)][0] - h) < 1e-9
+                and abs(ring[k][1] - ring[(k + 1) % len(ring)][1]) > 1e-9]
+
+    def split(ring, z):
+        for k in on_line(ring):
+            z0, z1 = ring[k][1], ring[(k + 1) % len(ring)][1]
+            if min(z0, z1) + 1e-9 < z < max(z0, z1) - 1e-9:
+                return ring[:k + 1] + [(h, z)] + ring[k + 1:]
+        return ring
+    for z in sorted({p[1] for p in a + b if abs(p[0] - h) < 1e-9}):
+        a, b = split(a, z), split(b, z)
+    shared = [(k, j) for k in on_line(a) for j in on_line(b)
+              if abs(a[k][1] - b[(j + 1) % len(b)][1]) < 1e-9 and abs(a[(k + 1) % len(a)][1] - b[j][1]) < 1e-9]
+    if len(shared) != 1:
+        return None
+    k, j = shared[0]
+    a_rot = a[k + 1:] + a[:k + 1]          # from the shared edge's end round to its start
+    b_rot = b[j + 1:] + b[:j + 1]          # the same for b, which runs the shared edge the other way
+    ring = _ring(a_rot + b_rot[1:-1])
+    return ring if len(ring) >= 3 and abs(signed_area(ring) - signed_area(a) - signed_area(b)) < 1e-9 else None
 
 
 def plan_fill_faces(st: dict) -> list[dict]:
@@ -1217,7 +1412,7 @@ def slopes_from_lines(outline: list, kinds: list[str], eaves: list, lines: list[
         if line.get("kind") in ("ridge", "hip", "valley", "gablet"):
             a, b = vid(line["a"]), vid(line["b"])
             if a != b:
-                segments.append((a, b, ("line", line["kind"])))
+                segments.append((a, b, ("line", line["kind"], line.get("end"))))
     split = []  # every segment broken where another's end lies on it
     for a, b, data in segments:
         pa, pb = pts[a], pts[b]
@@ -1259,6 +1454,8 @@ def slopes_from_lines(outline: list, kinds: list[str], eaves: list, lines: list[
                 for x, y, data in piece:
                     if data[0] == "line":
                         edges.append({"kind": "line", "line": data[1], "a": list(pts[x]), "b": list(pts[y])})
+                        if len(data) > 2 and data[2] is not None:
+                            edges[-1]["end"] = data[2]
                     elif not edges or edges[-1].get("edge") != data[1] or edges[-1]["kind"] != data[0]:
                         edges.append({"kind": data[0], "edge": data[1]})
                 eave = next((e["edge"] for e in edges if e["kind"] == "eave"), None)
@@ -1439,7 +1636,8 @@ def apply_ends(st: dict) -> None:
             t2 = (o2[0] + (ridge_end[0] - o2[0]) * depth / a, o2[1] + (ridge_end[1] - o2[1]) * depth / a)
             new_end = (mid[0] + m[0] * depth, mid[1] + m[1] * depth)
             extra += [{"kind": "hip", "a": list(c1), "b": list(t1)}, {"kind": "hip", "a": list(c2), "b": list(t2)},
-                      {"kind": "gablet", "a": list(t1), "b": list(new_end)}, {"kind": "gablet", "a": list(new_end), "b": list(t2)}]
+                      {"kind": "gablet", "end": k, "a": list(t1), "b": list(new_end)},
+                      {"kind": "gablet", "end": k, "a": list(new_end), "b": list(t2)}]
         lines[j][which] = list(new_end)
     lines = [line for j, line in enumerate(lines) if j not in drop] + extra
     st["kinds"] = kinds
@@ -1664,6 +1862,14 @@ def roof_parts(st: dict, colors: dict[str, str] | None = None) -> list[dict]:
                               "material": fill["material"], "faces": shell})
             continue
         parts += [dict(part, faces=shell) for shell in shells]
+        if i == 0:  # the lowest finish mitred over the gable walls' plaster
+            parts += [dict(part, faces=shell) for shell in gable_mitres(st)]
+    top = st["layers"][-1]
+    for shell in plan_gablet_infills(st):  # tile-hung, as the roof's top layer
+        infill = {"name": "Gablet infill", "color": layer_color(top, colors), "faces": shell}
+        if top.get("material"):
+            infill["material"] = top["material"]
+        parts.append(infill)
     return parts
 
 

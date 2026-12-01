@@ -5,7 +5,7 @@
   skewed-walls     walls that meet at 70° and 110°, under Lapin's own gable roof, cropped by Solid Operations
   l-plan           a Concept Roof on an L: 40°, gables at both wing ends, a 45° valley in the inside corner
   t-plan           a Concept Roof on a T: 35°, two valleys meeting at the ridge, hipped ends
-  l-ends           the L with a half hip at one wing's end and a gablet at the other
+  l-ends           the L with a half hip at one wing's end and a gablet at the other (a view and a section of its verge)
 
 Each saves 3D views named Overview and Corner.
 """
@@ -128,6 +128,11 @@ def main(name: str) -> int:
         corners = [(0, 6), (6, 6), (6, 0), (12, 0), (12, 12), (0, 12)]
         roof, st = concept(corners, 40, 0.3, 0.2, lambda st: st.__setitem__("ends", {"e2": {"form": "half"}, "e5": {"form": "gablet"}}),
                            kinds=("eave", "eave", "gable", "eave", "eave", "gable"), corner_index=1, span=6, look=(-1, -1))
+        # The gablet at the west end: a close view of its verge, and a section through it along the side slope
+        top = 3.0 + 3.0 * math.tan(math.radians(40))
+        lapin.view.create(kind="3d", name="Gablet side", camera={"azimuth": math.atan2(1.0, 0.6), "pitch": -0.15, "distance": 5.0,
+                                                                 "target": [0.6, 9.0, top - 0.3], "ortho": False})
+        lapin.view.create(kind="section", name="Section F, through the gablet verge", start=[-1.2, 8.4], end=[3.4, 8.4], depth=0.3, scale=20)
     elif name == "t-plan":
         corners = [(0, 6), (4, 6), (4, 0), (10, 0), (10, 6), (14, 6), (14, 12), (0, 12)]
         roof, st = concept(corners, 35, 0.35, 0.2, lambda st: None, kinds=["eave", "eave", "gable"] + ["eave"] * 5,

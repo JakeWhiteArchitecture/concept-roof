@@ -491,6 +491,30 @@ class Plans(unittest.TestCase):
         self.assertAlmostEqual(cr.signed_volume(cr.plan_layer_faces(notched, r + 1)), cr.signed_volume(cr.plan_layer_faces(plain_roof, r + 1)), places=6)
 
 
+class GableMitre(unittest.TestCase):
+    LAYERS = [{"name": "Plasterboard", "thickness": 0.015, "role": "finish"},
+              {"name": "Lining", "thickness": 0.060, "role": "finish"},
+              {"name": "Rafter zone", "thickness": 0.150, "role": "structure"},
+              {"name": "Tiling zone", "thickness": 0.070, "role": "finish"}]
+
+    def test_the_plasterboard_mitres_over_the_gable_walls_plaster(self):
+        st = walled(layers=copy.deepcopy(self.LAYERS), rafter=2)
+        cr.to_plan(st)
+        wedges = cr.gable_mitres(st)
+        self.assertEqual(len(wedges), 4)                        # two slopes meet each of two gables
+        for w in wedges:
+            self.assertTrue(all(c == 2 for c in edges_of(w).values()))
+            xs = [p[0] for f in w for p in f["outer"]]
+            # in the plaster: 50 to 65 mm inside the gable's line, at one end or the other
+            self.assertTrue(abs(min(xs) - 0.05) < 1e-6 or abs(max(xs) - 7.95) < 1e-6, (min(xs), max(xs)))
+            self.assertAlmostEqual(max(xs) - min(xs), 0.015, places=6)
+
+    def test_no_mitre_without_an_internal_finish(self):
+        st = walled()
+        cr.to_plan(st)
+        self.assertEqual(cr.gable_mitres(st), [])
+
+
 class Insulation(unittest.TestCase):
     """The insulation between the rafters, a ventilated void over it."""
 
@@ -507,14 +531,14 @@ class Insulation(unittest.TestCase):
         ratio = cr.signed_volume(cr.plan_fill_faces(thick)) / cr.signed_volume(cr.plan_fill_faces(thin))
         self.assertAlmostEqual(ratio, 0.125 / 0.100, places=4)
 
-    def test_it_stops_at_the_cavity_insulation_and_at_the_gable_walls(self):
+    def test_it_runs_over_the_wall_heads_to_the_walls_own_insulation(self):
         st = walled()
         faces = cr.plan_fill_faces(st)
         self.assertEqual(edges_of_open(faces), 0)
         xs = [p[0] for f in faces for p in f["outer"]]
         ys = [p[1] for f in faces for p in f["outer"]]
-        self.assertAlmostEqual(min(xs), WALL["inner"], places=5)          # the gable walls' inner faces
-        self.assertAlmostEqual(max(xs), 8 - WALL["inner"], places=5)
+        self.assertAlmostEqual(min(xs), -0.15, places=5)                   # over the gable walls too, to their insulation
+        self.assertAlmostEqual(max(xs), 8.15, places=5)
         self.assertAlmostEqual(min(ys), -0.15, places=5)                   # the cavity insulation's outer face
         self.assertAlmostEqual(max(ys), 6.15, places=5)
 

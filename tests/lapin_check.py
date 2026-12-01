@@ -134,8 +134,10 @@ def main() -> int:
     tan = math.tan(math.radians(35))
     tops = wall_tops(ctx["walls"])
     print("walls rise to", tops)
-    assert tops[0] == tops[2] and abs(tops[0] - (3.0 + 0.065 * tan)) < 0.002, tops     # the eaves walls meet the roof at their inner face (at the corners)
     (h_face, z_face), (h_back, z_back) = cr.eave_end(st, 0, st["walls"]["eave_a"])
+    # the eaves walls' blockwork rises to the top of the lining, where it stops over the back of their plaster
+    lining_top = cr.eave_end(st, 1, st["walls"]["eave_a"])[1][1]
+    assert tops[0] == tops[2] and abs(tops[0] - (3.0 + lining_top)) < 0.002, (tops, 3.0 + lining_top)
     for y in (0.052, 0.0575, 0.063):  # mid-wall, the plaster stops on the mitre of the internal finish
         mitre = 3.0 + z_face + (z_back - z_face) * (h_face - y) / (h_face - h_back)
         assert abs(top_at(ctx["walls"][0], W / 2, y) - mitre) < 0.001, (y, top_at(ctx["walls"][0], W / 2, y), mitre)
@@ -156,7 +158,8 @@ def main() -> int:
     rise = D / 2 * (math.tan(math.radians(45)) - math.tan(math.radians(35)))
     print(f"rebuilt at 45°: walls now rise to {after}; the gable walls went up {after[1] - tops[1]:.3f} m (expected {rise:.3f})")
     assert abs((after[1] - tops[1]) - rise) < 0.01
-    assert abs(after[0] - (3.0 + 0.065)) < 0.002, after
+    lining_top = cr.eave_end(again, 1, again["walls"]["eave_a"])[1][1]
+    assert abs(after[0] - (3.0 + lining_top)) < 0.002, (after, 3.0 + lining_top)
     assert len({c["owner"] for c in cr.so.cutters()}) == 1, cr.so.cutters()   # the cuts were made again, not added to
     stored = cr.stored_settings(cr.plain(lapin.model[roof].attrs))
     assert stored["pitch"] == 45.0 and "sketch" not in stored and stored["made"] == plates

@@ -24,7 +24,7 @@ Stage 1 built **a gable roof on a rectangle**; stage 2 adds the wall plates and 
 | The build-up from a Lapin roof type; layers added, removed, renamed and reordered in the wizard | Saving the edited layers back to the roof type |
 | How far each layer runs past the overhang, at the eaves and at the gables | A different detail on each edge |
 | Any plan (L, T, U, Z...): the slopes cut along Lapin's own ridges, hips and valleys, one pitch everywhere | Different pitches on one roof |
-| Each end of the building a gable, a hip, a half hip or a gablet, set in the wizard | A gablet's small gable left open (no infill) |
+| Each end of the building a gable, a hip, a half hip or a gablet, set in the wizard; a gablet's small gable tile-hung, with a verge like the gables' | A gablet's infill as a full build-up (it is one panel of the tiling material) |
 | Each edge's overhang set by dragging the roof's dashed outline on the plan | |
 | Each layer cut plumb or square to the slope at the eaves | A slimmer build-up in the overhang (stage 3) |
 | A flat soffit: the pointed foot of the rafter zone cut off level | Mono-pitch roofs, and a hipped roof on a plain rectangle (stage 3) |
@@ -61,6 +61,23 @@ the way to the ridge. The hips where an L's wings meet are not ends and stay as 
 cut to the hip slope over it; a gablet's eave carries a wall plate like any other.
 
 ![An L with a half hip at one end (left) and a gablet at the other (right); the roof hidden below](docs/half-hip-gablet.png)
+
+A gablet's small gable is a 100 mm tile-hung panel standing on the hip slope's top edge, and its two side slopes run
+out over it in a verge like a gable's, the same projection and the same build-up: barge, soffit and all.
+
+![The gablet: a tile-hung infill under a verge that matches the gables](docs/gablet-verge.png)
+
+![Through the gablet's verge: the infill on the hip's top edge, the verge's air running into the void over the insulation](docs/gablet-verge-section.png)
+
+### At the gable walls
+
+Over a gable wall the rafter zone's insulation runs on across the wall head to the wall's own cavity insulation, so
+there is no cold bridge there, and the 50 mm ventilated void runs on over it. The lowest internal finish (the
+plasterboard) mitres into the wall's plaster, as at the eaves, and the layers above it run on over the plaster to its
+back. The air in the rafter zone is one: the eaves overhang, the gable's barge and the void over the insulation are a
+single solid, with only the insulation's outline drawn inside it.
+
+![Section through a gable: the insulation over the wall head meets the cavity insulation; the plasterboard mitres into the plaster](docs/gable-wall-head.png)
 
 ### Overhangs on the plan
 
