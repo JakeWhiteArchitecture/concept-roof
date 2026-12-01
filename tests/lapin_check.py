@@ -69,6 +69,21 @@ def top_at(wall: str, x: float, y: float) -> float:
     return best
 
 
+def poking_through(walls: list[str]) -> list[tuple]:
+    """Corners of the walls standing above the roof's top surface (a sliver a cut left, seen as a line through the roof)."""
+    nodes = cr.snapshot()["nodes"]
+    over = cr.so.triangles_of([n["id"] for n in nodes if n["type"] in ("IfcRoof", "IfcMember")])
+    flats = [f for f in (cr.so._flat(t) for t in over) if f]
+    out = []
+    for wall in walls:
+        for t in cr.so.triangles_of([wall]):
+            for x, y, z in t:
+                zs = [f[1][0] + f[1][1] * x + f[1][2] * y for f in flats if cr.so._inside(f[0], f[2], x, y)]
+                if zs and z > max(zs) + 0.002:
+                    out.append((wall, round(x, 3), round(y, 3), round(z, 3)))
+    return out
+
+
 def volume(element: str) -> float:
     sets = cr.plain(lapin.quantities(element))
     return next(q["value"] for s in sets for q in s["quantities"] if q["name"] == "NetVolume")
@@ -126,6 +141,8 @@ def main() -> int:
         assert abs(top_at(ctx["walls"][0], W / 2, y) - mitre) < 0.001, (y, top_at(ctx["walls"][0], W / 2, y), mitre)
     print(f"the plaster meets the internal finish in a mitre, from {3.0 + z_face:.4f} at the wall's face to {3.0 + z_back:.4f} at its back")
     assert tops[1] == tops[3] and abs(tops[1] - (3.0 + D / 2 * tan)) < 0.002, tops      # the gable walls reach the ridge
+    assert not poking_through(ctx["walls"]), poking_through(ctx["walls"])[:4]
+    print("nothing of the walls pokes through the roof")
     brick = skin_top(ctx["walls"][0], -0.253)
     print(f"the eaves wall's brick is cut along the slope: its outer face tops out at {brick:.4f} (the roof's underside there: {3.0 - 0.253 * tan:.4f})")
     assert abs(brick - (3.0 - 0.253 * tan)) < 0.002
