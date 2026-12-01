@@ -218,9 +218,11 @@ class Solids(unittest.TestCase):
 
     def test_parts_carry_a_name_a_colour_and_a_material(self):
         parts = cr.roof_parts(settings(), {"Clay tile": "#b0563d"})
-        self.assertEqual([p["name"] for p in parts], ["Insulation", "Insulation", "Rafter zone", "Tiling zone"])  # inside the rafter zone, a part for each slope, first
-        self.assertEqual(parts[3]["color"], "#b0563d")
-        self.assertEqual(parts[2]["material"], "Rafter zone")  # its own material, drawn like an air space
+        names = [p["name"] for p in parts]
+        self.assertEqual(names[-1], "Tiling zone")
+        self.assertEqual(set(names[:-1]), {"Rafter zone", "Insulation"})  # the rafter zone in pieces round the insulation
+        self.assertEqual(parts[-1]["color"], "#b0563d")
+        self.assertEqual(parts[0]["material"], "Rafter zone")  # its own material, drawn like an air space
 
 
 class Plates(unittest.TestCase):
@@ -530,3 +532,24 @@ class Insulation(unittest.TestCase):
 
 def edges_of_open(faces):
     return cr.open_edges(faces)
+
+
+class RafterPieces(unittest.TestCase):
+    """With insulation in it, the rafter zone is drawn in pieces round the insulation, none overlapping."""
+
+    def test_the_pieces_and_the_insulation_make_up_the_rafter_zone(self):
+        for st in (settings(), walled()):
+            pieces = cr.rafter_shells(st)
+            for shell in pieces + cr.plan_fill_shells(st):
+                self.assertEqual(cr.open_edges(shell), 0)
+                self.assertTrue(all(c == 2 for c in edges_of(shell).values()))
+            total = sum(cr.signed_volume(shell) for shell in pieces) + cr.signed_volume(cr.plan_fill_faces(st))
+            self.assertAlmostEqual(total, cr.layer_volume(st, st["rafter"]), places=4)
+
+    def test_on_every_plan(self):
+        for name in PLANS:
+            st = plan_settings(name, walls=True)
+            st["fill"] = dict(cr.DEFAULT_FILL)
+            plan_whole = cr.signed_volume(cr.plan_layer_faces(st, st["rafter"]))
+            total = sum(cr.signed_volume(shell) for shell in cr.rafter_shells(st)) + cr.signed_volume(cr.plan_fill_faces(st))
+            self.assertAlmostEqual(total / plan_whole, 1.0, places=4, msg=name)

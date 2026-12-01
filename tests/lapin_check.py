@@ -18,7 +18,8 @@ import concept_roof as cr  # noqa: E402
 W, D = 8.0, 6.0
 CORNERS = [(0.0, 0.0), (W, 0.0), (W, D), (0.0, D)]
 LAYERS = [  # bottom first
-    {"name": "Lining", "material": "Plasterboard", "thickness": 0.060, "role": "finish"},
+    {"name": "Plasterboard", "material": "Plasterboard", "thickness": 0.015, "role": "finish"},
+    {"name": "Lining", "material": "Internal lining", "thickness": 0.060, "role": "finish"},
     {"name": "Rafter zone", "material": "Rafter zone", "thickness": 0.150, "role": "structure"},
     {"name": "Tiling zone", "material": "Clay tile", "thickness": 0.070, "role": "finish"},
 ]
@@ -36,7 +37,8 @@ def setup(corners=None, kinds=None) -> dict:
     lapin.call("project.new", {})
     storey = lapin.model.storey()
     for name, color in (("Brick", "#b5654a"), ("Cavity insulation", "#e9d98a"), ("Blockwork", "#9a9a9a"), ("Plaster", "#e8e2d6"),
-                        ("Softwood", "#c8a46a"), ("Softwood battens", "#b9a37c"), ("Plasterboard", "#dcd8cf")):
+                        ("Softwood", "#c8a46a"), ("Softwood battens", "#b9a37c"), ("Plasterboard", "#dcd8cf"),
+                        ("Internal lining", "#cfc6b4")):
         if not any(n["name"] == name for n in cr.snapshot()["nodes"] if n["type"] == "IfcMaterial"):
             lapin.material.create(name=name, color=color)
     wall_type = cr.plain(lapin.architecture.create_wall_type(name="Cavity wall 318", layers=[
@@ -53,6 +55,18 @@ def setup(corners=None, kinds=None) -> dict:
                                    edges=[{"kind": k} for k in kinds])
     roof_type = cr.plain(lapin.architecture.create_roof_type(roof_id=sketch, name="Tiles on rafters, lined"))["id"]
     return {"storey": storey.id, "walls": walls, "sketch": sketch, "roof_type": roof_type}
+
+
+def top_at(wall: str, x: float, y: float) -> float:
+    """How high a wall's top is over a point on plan."""
+    best = None
+    for t in cr.so.triangles_of([wall]):
+        f = cr.so._flat(t)
+        if f and cr.so._inside(f[0], f[2], x, y):
+            a, b, c = f[1]
+            z = a + b * x + c * y
+            best = z if best is None else max(best, z)
+    return best
 
 
 def volume(element: str) -> float:
@@ -79,19 +93,18 @@ def main() -> int:
     st = cr.sketch_settings(ctx["sketch"])
     assert st["roof_type"] == ctx["roof_type"], st["roof_type"]
     assert [layer["name"] for layer in st["layers"]] == [layer["name"] for layer in LAYERS]
-    assert st["rafter"] == 1 and st["base_z"] == 3.0 and st["kinds"] == ["eave", "gable", "eave", "gable"]
+    assert st["rafter"] == 2 and st["base_z"] == 3.0 and st["kinds"] == ["eave", "gable", "eave", "gable"]
     assert sorted(st["walls"]) == ["eave_a", "eave_b", "gable_a", "gable_b"], sorted(st["walls"])
     eave = st["walls"]["eave_a"]
     print("wall under eave A:", [(s["name"], s["h0"], s["h1"]) for s in eave["skins"]], "outer", eave["outer"], "inner", eave["inner"])
     assert abs(eave["outer"] + 0.253) < 1e-6 and abs(eave["inner"] - 0.065) < 1e-6, eave
 
-    st["eaves"]["cut"][2] = "square"       # the tiles cut square, everything under them plumb
+    st["eaves"]["cut"][-1] = "square"      # the tiles cut square, everything under them plumb
     st["eaves"]["soffit"] = "flat"
     roof = cr.build(st)
     nodes = {n["id"]: n for n in cr.snapshot()["nodes"]}
     assert ctx["sketch"] not in nodes, "the sketch should be gone"
-    # Every layer, and the insulation in the rafter zone besides (it sits inside the zone: Lapin counts both).
-    expected = sum(cr.layer_volume(st, i) for i in range(len(st["layers"]))) + cr.signed_volume(cr.plan_fill_faces(st))
+    expected = sum(cr.layer_volume(st, i) for i in range(len(st["layers"])))  # the insulation is a share of the rafter zone's
     print(f"built {roof}: volume {volume(roof):.4f} m³, expected {expected:.4f} m³")
     assert abs(volume(roof) - expected) < 0.002 * expected  # Lapin keeps a body's corners to a tenth of a millimetre or so
 
@@ -106,14 +119,19 @@ def main() -> int:
     tan = math.tan(math.radians(35))
     tops = wall_tops(ctx["walls"])
     print("walls rise to", tops)
-    assert tops[0] == tops[2] and abs(tops[0] - (3.0 + 0.065 * tan)) < 0.002, tops     # the eaves walls meet the roof at their inner face
+    assert tops[0] == tops[2] and abs(tops[0] - (3.0 + 0.065 * tan)) < 0.002, tops     # the eaves walls meet the roof at their inner face (at the corners)
+    (h_face, z_face), (h_back, z_back) = cr.eave_end(st, 0, st["walls"]["eave_a"])
+    for y in (0.052, 0.0575, 0.063):  # mid-wall, the plaster stops on the mitre of the internal finish
+        mitre = 3.0 + z_face + (z_back - z_face) * (h_face - y) / (h_face - h_back)
+        assert abs(top_at(ctx["walls"][0], W / 2, y) - mitre) < 0.001, (y, top_at(ctx["walls"][0], W / 2, y), mitre)
+    print(f"the plaster meets the internal finish in a mitre, from {3.0 + z_face:.4f} at the wall's face to {3.0 + z_back:.4f} at its back")
     assert tops[1] == tops[3] and abs(tops[1] - (3.0 + D / 2 * tan)) < 0.002, tops      # the gable walls reach the ridge
     brick = skin_top(ctx["walls"][0], -0.253)
     print(f"the eaves wall's brick is cut along the slope: its outer face tops out at {brick:.4f} (the roof's underside there: {3.0 - 0.253 * tan:.4f})")
     assert abs(brick - (3.0 - 0.253 * tan)) < 0.002
 
     again, same = cr.starting_point()      # nothing is selected: the only roof in the model is the Concept Roof
-    assert same == roof and again["eaves"]["soffit"] == "flat" and again["eaves"]["cut"][2] == "square"
+    assert same == roof and again["eaves"]["soffit"] == "flat" and again["eaves"]["cut"][-1] == "square"
     again["pitch"] = 45.0
     assert cr.build(again, same) == roof
     assert again["made"] == plates, "the plates should be rebuilt in place"

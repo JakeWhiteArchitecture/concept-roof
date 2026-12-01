@@ -50,7 +50,9 @@ OWN_MATERIALS = {
     "Softwood": {"color": "#c8a46a", "graphics": {"section": {"hatch": "WOOD", "hatchScale": 0.3}}},
     # Lapin's batt symbol, drawn along the layer whichever way a section cuts it (a plain pattern is lined up with the
     # roof and can miss a sloping band altogether).
-    "Mineral wool insulation": {"color": "#e9d98a", "graphics": {"section": {"hatch": "BATT"}}},
+    # Its bands do not join: where two slopes' bands meet at a ridge or valley Lapin would try to run one batt round the
+    # corner, and draws them nearly blank.
+    "Mineral wool insulation": {"color": "#e9d98a", "graphics": {"section": {"hatch": "BATT"}, "joins": False}},
 }
 DEFAULT_FILL = {  # insulation between the rafters: from the rafter zone's underside up to a ventilated void under its top
     "on": True, "name": "Insulation", "material": "Mineral wool insulation", "void": 0.050,
@@ -1050,6 +1052,52 @@ def plan_fill_shells(st: dict) -> list[list[dict]]:
     return [shell for shell in shells if shell]
 
 
+def rafter_shells(st: dict) -> list[list[dict]]:
+    """The rafter zone around the insulation in it, as closed solids that do not overlap it: over the insulation's
+    plan, the void over it and the open overhang outside its stop; past the gable walls' inner faces, the whole depth.
+    With the insulation, they make up the rafter zone exactly."""
+    plan = as_plan(st)
+    shells = []
+    for slope in plan["slopes"]:
+        for loop in slope["loops"]:
+            shells += _rafter_pieces(plan, {"eave": slope["eave"], "loops": [loop]})
+    return [shell for shell in shells if shell]
+
+
+def _rafter_pieces(st: dict, slope: dict) -> list[list[dict]]:
+    i, k = st["rafter"], slope["eave"]
+    key = f"e{k}"
+    walls = st.get("walls") or {}
+    frame = edge_frame(st, k)
+    end = eave_end(st, i, walls.get(key))
+    regions = slope_regions(st, slope, i, min(h for h, _ in end) - 0.05)
+    if not regions:
+        return []
+    h_far = max(h_of(frame, p) for r in regions for p in r) + 0.1
+    z0 = st["base_z"]
+    inside, strips = list(regions), []  # inside the gable walls' inner faces (where the insulation is), and beyond them
+    for e in (e for loop in slope["loops"] for e in loop if e["kind"] == "verge"):
+        gf = edge_frame(st, e["edge"])
+        wall = walls.get(f"e{e['edge']}")
+        reach = wall["inner"] if wall else 0.0
+        _, _, (mx, my) = gf
+        along = (my, -mx)  # down the line with its inside on the left
+        strips += clip_half(inside, lambda p, gf=gf, reach=reach: reach - h_of(gf, p), (-along[0], -along[1]))
+        inside = clip_half(inside, lambda p, gf=gf, reach=reach: h_of(gf, p) - reach, along)
+    whole = slope_section(st, i, key, h_far, "cut" if plate_of(st, key) else "line")
+    rad = math.radians(st["pitch"])
+    under, _ = stack(st)[i]
+    top = under + (st["layers"][i]["thickness"] - st["fill"]["void"]) / math.cos(rad)
+    tan = math.tan(rad)
+    stop = fill_stop(walls.get(key))
+    outside = _sh(whole, stop, False)                                          # the overhang, the whole depth
+    void = _clip(_sh(whole, stop, True), lambda h, z: z - (h * tan + top))     # over the insulation
+    shells = [weld(sweep(part, inside, frame, z0)) for part in (outside, void) if len(part) >= 3 and inside]
+    if strips:
+        shells.append(weld(sweep(slope_section(st, i, key, h_far, "line"), strips, frame, z0)))
+    return shells
+
+
 def plan_fill_faces(st: dict) -> list[dict]:
     """Every face of the insulation in the rafter zone, all its solids together."""
     return [face for shell in plan_fill_shells(st) for face in shell]
@@ -1377,12 +1425,15 @@ def roof_parts(st: dict, colors: dict[str, str] | None = None) -> list[dict]:
         if layer.get("material"):
             part["material"] = layer["material"]
         if i == st["rafter"] and (st.get("fill") or {}).get("on"):
-            # The insulation sits inside the rafter zone, and comes first: where two parts of one element overlap, a
-            # section draws the first, so the insulation shows inside the rafter zone's outline.
+            # The rafter zone in pieces round the insulation, and the insulation, a part for each piece of each slope:
+            # no two parts overlap, so a section draws each once, and each is a closed solid of its own.
             fill = st["fill"]
-            for shell in plan_fill_shells(st):  # a part for each slope: each a closed solid of its own
+            for shell in rafter_shells(st):
+                parts.append(dict(part, faces=shell))
+            for shell in plan_fill_shells(st):
                 parts.append({"name": fill["name"], "color": colors.get(fill["material"]) or ROLE_COLORS["insulation"],
                               "material": fill["material"], "faces": shell})
+            continue
         parts.append(part)
     return parts
 

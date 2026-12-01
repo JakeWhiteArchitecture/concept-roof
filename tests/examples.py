@@ -41,7 +41,7 @@ def walls_and_sketch(corners, pitch, overhang, gable_overhang, kinds=("eave", "g
     lapin.call("project.new", {})
     storey = lapin.model.storey()
     for name, color in (("Brick", "#b5654a"), ("Cavity insulation", "#e9d98a"), ("Blockwork", "#9a9a9a"), ("Plaster", "#e8e2d6"),
-                        ("Softwood", "#c8a46a"), ("Plasterboard", "#dcd8cf")):
+                        ("Softwood", "#c8a46a"), ("Plasterboard", "#dcd8cf"), ("Internal lining", "#cfc6b4")):
         if not any(n["name"] == name for n in cr.snapshot()["nodes"] if n["type"] == "IfcMaterial"):
             lapin.material.create(name=name, color=color)
     wall_type = cr.plain(lapin.architecture.create_wall_type(name="Cavity wall 318", layers=[
