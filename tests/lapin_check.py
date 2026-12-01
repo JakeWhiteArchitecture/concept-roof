@@ -9,6 +9,7 @@ import pathlib
 import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+sys.path.append(str(pathlib.Path(__file__).resolve().parents[2] / "solid-operations"))  # a copy beside this one, if not installed
 
 import lapinbim as lapin  # noqa: E402
 
@@ -53,15 +54,13 @@ def volume(element: str) -> float:
 
 
 def wall_tops(walls: list[str]) -> list[float]:
-    """Each wall's top at the middle of its length: under the plate for an eaves wall, at the ridge for a gable wall."""
-    rows = cr.plain(lapin.element.attachments(ids=walls))["elements"]
-    tops = []
-    for row in rows:
-        result = row["ends"][0]["result"]
-        profile = result["profile"]
-        middle = (profile[0][0] + profile[-1][0]) / 2
-        tops.append(round(min(profile, key=lambda point: abs(point[0] - middle))[1] if len(profile) > 2 else result["built"], 3))
-    return tops
+    """Each wall's highest point: at its inner face for an eaves wall, at the ridge for a gable wall."""
+    return [round(cr.plain(lapin.measure(f"element.{w}.bbox"))[1][2], 3) for w in walls]
+
+
+def skin_top(wall: str, y: float) -> float:
+    """The highest point of a wall along one of its faces (y across it): where its skin meets the roof."""
+    return max(p[2] for t in cr.so.triangles_of([wall]) for p in t if abs(p[1] - y) < 1e-4)
 
 
 def bbox(element: str) -> list[list[float]]:
@@ -96,10 +95,14 @@ def main() -> int:
     assert abs(box[0][0] - 0.065) < 1e-3 and abs(box[1][0] - (W - 0.065)) < 1e-3, "the plate should stop at the gable walls' inner faces"
     assert abs(box[0][1] + 0.05) < 1e-3 and abs(box[1][1] - 0.05) < 1e-3, "the plate should sit on the blockwork"
     assert abs(box[1][2] - (3.0 + plate["top"])) < 1e-3 and abs(box[0][2] - (3.0 + plate["bottom"])) < 1e-3
+    tan = math.tan(math.radians(35))
     tops = wall_tops(ctx["walls"])
     print("walls rise to", tops)
-    assert tops[0] == tops[2] and abs(tops[0] - (3.0 + plate["bottom"])) < 0.002, tops      # the eaves walls stop under their plate
-    assert tops[1] == tops[3] and abs(tops[1] - (3.0 + D / 2 * math.tan(math.radians(35)))) < 0.002, tops   # the gable walls reach the roof
+    assert tops[0] == tops[2] and abs(tops[0] - (3.0 + 0.065 * tan)) < 0.002, tops     # the eaves walls meet the roof at their inner face
+    assert tops[1] == tops[3] and abs(tops[1] - (3.0 + D / 2 * tan)) < 0.002, tops      # the gable walls reach the ridge
+    brick = skin_top(ctx["walls"][0], -0.253)
+    print(f"the eaves wall's brick is cut along the slope: its outer face tops out at {brick:.4f} (the roof's underside there: {3.0 - 0.253 * tan:.4f})")
+    assert abs(brick - (3.0 - 0.253 * tan)) < 0.002
 
     again, same = cr.starting_point()      # nothing is selected: the only roof in the model is the Concept Roof
     assert same == roof and again["eaves"]["soffit"] == "flat" and again["eaves"]["cut"][2] == "square"
@@ -110,7 +113,8 @@ def main() -> int:
     rise = D / 2 * (math.tan(math.radians(45)) - math.tan(math.radians(35)))
     print(f"rebuilt at 45°: walls now rise to {after}; the gable walls went up {after[1] - tops[1]:.3f} m (expected {rise:.3f})")
     assert abs((after[1] - tops[1]) - rise) < 0.01
-    assert abs(after[0] - (3.0 + cr.plate_of(again, "eave_a")["bottom"])) < 0.002
+    assert abs(after[0] - (3.0 + 0.065)) < 0.002, after
+    assert len({c["owner"] for c in cr.so.cutters()}) == 1, cr.so.cutters()   # the cuts were made again, not added to
     stored = cr.stored_settings(cr.plain(lapin.model[roof].attrs))
     assert stored["pitch"] == 45.0 and "sketch" not in stored and stored["made"] == plates
 
@@ -119,16 +123,16 @@ def main() -> int:
     cr.build(off, same)
     left = {n["id"] for n in cr.snapshot()["nodes"]}
     assert not (set(plates.values()) & left) and off["made"] == {}, "switching the plate off should remove the plates"
-    assert wall_tops(ctx["walls"])[0] == 3.0, wall_tops(ctx["walls"])   # with no plate the eaves walls stop under the rafter zone
+    owners = {c["owner"] for c in cr.so.cutters()}
+    assert len(owners) == 1 and "|" + roof + "|" in next(iter(owners)), owners   # with no plates, the roof alone cuts
     print("plates off: removed; eaves walls now rise to", wall_tops(ctx["walls"])[0])
     off["plate"]["on"] = True
     off["pitch"] = 35.0
     cr.build(off, same)
     assert len(off["made"]) == 2
-    extents = cr.plain(lapin.model[ctx["walls"][0]].attrs).get("layerExtents")
-    print("the eaves wall's skins stop at:", [(e["layer"], e["offset"]) for e in extents])
-    tan, plate = math.tan(math.radians(35)), cr.plate_of(off, "eave_a")
-    assert abs(extents[0]["offset"] - (-0.253 * tan - plate["bottom"])) < 1e-3, extents   # the brick stops under the slope at its outer face
+    block = skin_top(ctx["walls"][0], -0.05)
+    print(f"the blockwork under the plate tops out at {block:.4f} (the plate's bottom: {3.0 + cr.plate_of(off, 'eave_a')['bottom']:.4f})")
+    assert abs(block - (3.0 + cr.plate_of(off, "eave_a")["bottom"])) < 0.002
     lapin.view.create(kind="section", name="Across the ridge", start=[W / 2, -2.0], end=[W / 2, D + 2.0])
     lapin.view.create(kind="section", name="Along the ridge", start=[-2.0, 1.0], end=[W + 2.0, 1.0])
     print("OK: built from a sketch with wall plates, reopened, rebuilt in place, plates off and on again.")

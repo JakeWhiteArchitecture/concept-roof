@@ -8,20 +8,26 @@ the build-up and the edge details. The tool then builds the roof as its own obje
 
 The full specification: <https://claude.ai/artifact/Sr4vUudJJNXCdTkWQhiPiB>
 
-## Status: stage 1 of 3
+## Status: stage 2 of 3
 
-Stage 1 builds **a gable roof on a rectangle**.
+Stage 1 built **a gable roof on a rectangle**; stage 2 adds the wall plates and fits the walls to the roof.
 
-| In stage 1 | Not yet |
+| Done | Not yet |
 |---|---|
-| The build-up from a Lapin roof type, any number of layers | Editing the layers in the wizard and saving them back to the type |
+| The build-up from a Lapin roof type; layers added, removed, renamed and reordered in the wizard | Saving the edited layers back to the roof type |
 | How far each layer runs past the overhang, at the eaves and at the gables | A different detail on each edge |
-| Each layer cut plumb or square to the slope at the eaves | The wall plate and the rafter notch (stage 2) |
-| A flat soffit: the pointed foot of the rafter zone cut off level | A slimmer build-up in the overhang (stage 3) |
-| Layers under the rafter zone stopped at the wall's inner face | Mono-pitch and hipped roofs (stage 3) |
-| Click an edge to switch it between pitched (an eave) and gable | "Back to sketch", to reshape the outline (stage 3) |
-| The walls under the roof found and attached; gable walls follow the slope | Choosing the walls in the wizard (stage 2) |
+| Each layer cut plumb or square to the slope at the eaves | A slimmer build-up in the overhang (stage 3) |
+| A flat soffit: the pointed foot of the rafter zone cut off level | Mono-pitch and hipped roofs (stage 3) |
+| A wall plate under each eave, on a chosen skin, stopped at the gable walls | "Back to sketch", to reshape the outline (stage 3) |
+| The rafter notch: a third of the rafter zone, a depth or a seat length | Half-hips and gablets (stage 3) |
+| The walls cropped to the roof skin by skin, the plate's skin under the plate | Gutters |
 | Reopen a Concept Roof to change it; it is rebuilt in place | |
+
+**It needs [Solid Operations](https://github.com/JakeWhiteArchitecture/solid-operations)** (see `requirements.txt`),
+which crops the walls: each wall is raised past the ridge and everything above the roof and its wall plates is
+subtracted, so every skin follows the slope across the wall's thickness.
+
+![The corner with the roof hidden: every skin cut along the slope, the plate on the blockwork](docs/stage2-corner-roof-hidden.png)
 
 ![The wizard's Eaves step](docs/wizard-eaves.png)
 
@@ -38,6 +44,10 @@ Stage 1 builds **a gable roof on a rectangle**.
 6. To change the roof later, select it and run the tool again.
 
 Things to know:
+
+- **Install Solid Operations first** into the Python Lapin uses:
+  `pip install --user git+https://github.com/JakeWhiteArchitecture/solid-operations@main`.
+- **Lapin draws the cutters' outlines in 3D** while **Drafts in 3D** is on (View settings); turn it off to hide them.
 
 - **Overhangs are measured from the outer face of the wall** under each edge, or from the drawn outline where no wall
   was found. Lapin's own roof measures from the outline.
@@ -66,7 +76,7 @@ There is a light theme too (the **Paper** button):
 pip install lapinbim
 ```
 
-The geometry, without Lapin (18 tests):
+The geometry, without Lapin:
 
 ```bash
 python -m unittest discover -s tests

@@ -24,6 +24,11 @@ import math
 
 import lapinbim as lapin
 
+try:  # Solid Operations crops the walls to the roof: https://github.com/JakeWhiteArchitecture/solid-operations
+    import solid_operations as so
+except ImportError:
+    so = None
+
 VERSION = 1
 OWNER = "script:concept-roof"
 PSET = "ConceptRoof"
@@ -664,33 +669,38 @@ def build(st: dict, roof_id: str | None = None) -> str:
         # The sketch goes first: while it stands, its walls already reach its underside, and Lapin would then take
         # them past the new roof's underside (which is at the same height) to the next surface up.
         lapin.element.delete(ids=[st["sketch"]])
-    for key, wall in (st.get("walls") or {}).items():
-        # A wall rises to what is over it: an eaves wall to its plate and to the roof, a gable wall to the roof.
-        targets = [roof_id] + ([plates[key]] if key in plates else [])
-        lapin.element.attach_to(ids=[wall["id"]], end="top", targets=targets)
-        if key in ("eave_a", "eave_b"):
-            for layer, offset in enumerate(skin_tops(st, key)):
-                lapin.architecture.set_layer_extent(id=wall["id"], layer=layer, edge="top", offset=offset)
+    fit_walls(st, roof_id)
     return roof_id
 
 
-def skin_tops(st: dict, key: str) -> list[float]:
-    """How far each skin of an eaves wall stops above (+) or below (-) the wall's own top, so none pokes into the roof.
+def fit_walls(st: dict, roof_id: str) -> None:
+    """The walls under the roof cropped to it, skin by skin, with Solid Operations' Subtract all above.
 
-    Lapin takes a wall up to what is over its line and makes its top level across its thickness. Under a slope that
-    leaves the outer skins standing proud of the underside, so each skin is set to stop where the underside is lowest
-    over it: at its outer face. The plate's skin, and the skins inside it, stop under the plate.
+    Each wall is let go of any roof, raised past the ridge, and cut away above the roof's lowest surface and its wall
+    plates: so every skin follows the slope across the wall's thickness, the skin under a plate stops under it, and
+    the gable walls rise to the verge. The cuts are made again at every rebuild.
     """
-    wall = st["walls"][key]
-    plate = plate_of(st, key)
-    tan = math.tan(math.radians(st["pitch"]))
-    level = plate["bottom"] if plate else wall.get("line", 0.0) * tan  # the wall's own top, above the base level
-    tops = []
-    for skin in wall["skins"]:
-        under_plate = plate and skin["h0"] >= plate["h0"] - 0.001
-        target = level if under_plate else skin["h0"] * tan
-        tops.append(round(max(-1.0, min(1.0, target - level)), 4))
-    return tops
+    walls = sorted({w["id"] for w in (st.get("walls") or {}).values()})
+    if not walls:
+        return
+    if so is None:
+        raise ConceptRoofError("Concept Roof needs the Solid Operations library to fit the walls to the roof. Install it with: "
+                               "pip install --user git+https://github.com/JakeWhiteArchitecture/solid-operations")
+    for cutter in so.cutters():  # this roof's cuts from before
+        if roof_id in (cutter["owner"] or ""):
+            so.remove_cutters(cutter["owner"])
+    snap = snapshot()
+    storeys = {n["id"]: float((n.get("props") or {}).get("elevation") or 0) for n in snap["nodes"] if n["type"] == "IfcBuildingStorey"}
+    frame = frame_of(st)
+    ridge = st["base_z"] + frame["span"] / 2 * math.tan(math.radians(st["pitch"]))
+    top = ridge + sum(layer["thickness"] for layer in st["layers"]) / math.cos(math.radians(st["pitch"])) + 0.3
+    for wall in walls:
+        lapin.architecture.clear_layer_extents(id=wall)
+        lapin.architecture.detach_from_roof(ids=[wall], mode="none")
+        attrs = plain(lapin.model[wall].attrs)
+        base = storeys.get(lapin.model[wall].storey, 0.0) + float(attrs.get("baseOffset") or 0)
+        lapin.element.update(id=wall, attrs={"height": round(top - base, 4)})
+    so.above(walls, [roof_id] + list((st.get("made") or {}).values()))
 
 
 def starting_point() -> tuple[dict, str | None]:

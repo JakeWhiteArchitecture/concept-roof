@@ -255,20 +255,6 @@ class Plates(unittest.TestCase):
         self.assertAlmostEqual(min(xs), 0.065)
         self.assertAlmostEqual(max(xs), 8 - 0.065)
 
-    def test_each_skin_of_an_eaves_wall_stops_clear_of_the_roof(self):
-        st = walled()
-        st["walls"]["eave_a"]["line"] = 0.0
-        plate = cr.plate_of(st, "eave_a")
-        tan = math.tan(math.radians(35))
-        brick, cavity, block, plaster = cr.skin_tops(st, "eave_a")
-        self.assertAlmostEqual(brick, -0.253 * tan - plate["bottom"], places=3)      # under the slope at its outer face
-        self.assertAlmostEqual(cavity, -0.15 * tan - plate["bottom"], places=3)
-        self.assertEqual((block, plaster), (0.0, 0.0))                                # under the plate
-        st["plate"]["on"] = False
-        brick, cavity, block, plaster = cr.skin_tops(st, "eave_a")                   # no plate: the wall tops out at its line
-        self.assertAlmostEqual(brick, -0.253 * tan, places=3)
-        self.assertAlmostEqual(plaster, 0.05 * tan, places=3)                        # an inner skin rises a little
-
     def test_no_plate_without_a_wall_or_when_switched_off(self):
         st = walled()
         st["walls"].pop("eave_b")

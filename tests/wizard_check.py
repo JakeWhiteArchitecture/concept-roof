@@ -13,6 +13,7 @@ import sys
 import threading
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+sys.path.append(str(pathlib.Path(__file__).resolve().parents[2] / "solid-operations"))  # a copy beside this one, if not installed
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 import lapinbim as lapin  # noqa: E402

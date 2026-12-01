@@ -7,6 +7,7 @@ import pathlib
 import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+sys.path.append(str(pathlib.Path(__file__).resolve().parents[2] / "solid-operations"))  # a copy beside this one, if not installed
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 import lapinbim as lapin  # noqa: E402
@@ -32,7 +33,7 @@ def main(argv: list[str]) -> int:
     for name, camera in VIEWS.items():
         lapin.view.create(kind="3d", name=name, camera=dict(camera, ortho=False))
     lapin.view.create(kind="section", name="Across the ridge", start=[4.0, -2.0], end=[4.0, 8.0])
-    print(f"built {roof}: eaves {eaves:g}, gable {gable:g}, pitch {pitch:g}; walls {cr.skin_tops(st, 'eave_a')}")
+    print(f"built {roof}: eaves {eaves:g}, gable {gable:g}, pitch {pitch:g}; {len(cr.so.cutters())} cutters")
     return 0
 
 
