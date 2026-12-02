@@ -3945,12 +3945,12 @@ class Wizard:
         if ridge["on"]:
             self.check(line, "hip irons", ridge.get("iron", True), lambda v: self.set_ridge("iron", v)).pack(side="right", padx=8)
         if ridge["on"] and ridge.get("fixing", "dry") == "mortar":
-            apex = self.row(self.form, "Where hips meet the ridge")
+            apex = self.row(self.form, "Where hips meet it")
             self.choice(apex, RIDGE_APEX[ridge.get("apex", "mitre")], list(RIDGE_APEX.values()),
                         lambda v: self.pick_ridge_apex(next(k for k, t in RIDGE_APEX.items() if t == v)), width=18).pack(side="right")
             if ridge.get("apex", "mitre") == "over":
                 self.entry(apex, f"{float(ridge.get('tilt', 3.0)):g}", lambda v: self.set(ridge, "tilt", v, scale=1.0), width=4).pack(side="right", padx=6)
-                self.label(apex, "tipped up (°)", quiet=True).pack(side="right")
+                self.label(apex, "tipped °", quiet=True).pack(side="right")
         self.label(self.form, "The soffit and the notch act on the rafter zone, and the layers under it stop at the wall. "
                    "A material is a name: Lapin makes it if the project has none of that name.",
                    quiet=True, wraplength=420, justify="left").pack(anchor="w", pady=(12, 0))

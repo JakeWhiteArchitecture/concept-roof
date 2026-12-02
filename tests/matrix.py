@@ -104,7 +104,7 @@ SHAPES = {
 
 BASE = {"corners": RECT, "kinds": RECT_KINDS, "pitch": 35.0, "eaves": 0.3, "gable": 0.2, "walls": "cavity", "layers": "four",
         "not_structural": (), "fill": True, "plate": True, "match": True, "cut": None, "soffit": None, "ends": None,
-        "origin": (0.0, 0.0), "refuse": False, "ridge": "dry"}  # ridge: the ridge and hip tiles' fixing, or None for none
+        "origin": (0.0, 0.0), "refuse": False, "ridge": "dry", "apex": "mitre"}  # ridge: the ridge and hip tiles' fixing, or None for none
 
 
 def case(name, **changes):
@@ -126,7 +126,11 @@ def cases():
           case("ridge-mortar-hip-hip", ridge="mortar", ends=["hip", "hip"]),
           case("ridge-mortar-60", ridge="mortar", pitch=60.0), case("ridge-dry-15", pitch=15.0, ends=["hip", "half"]),
           case("ridge-L-hips", corners=L_PLAN[0], kinds=L_PLAN[1], ends=["hip", "hip"]),
-          case("ridge-T-mortar-hips", corners=T_PLAN[0], kinds=T_PLAN[1], ridge="mortar", ends=["hip", "hip", "hip"])]
+          case("ridge-T-mortar-hips", corners=T_PLAN[0], kinds=T_PLAN[1], ridge="mortar", ends=["hip", "hip", "hip"]),
+          case("ridge-over-hip-hip", ridge="mortar", apex="over", ends=["hip", "hip"]),
+          case("ridge-over-L-hips-45", corners=L_PLAN[0], kinds=L_PLAN[1], ridge="mortar", apex="over", ends=["hip", "hip"], pitch=45.0),
+          case("ridge-over-T-half", corners=T_PLAN[0], kinds=T_PLAN[1], ridge="mortar", apex="over", ends=["half", "half", "half"]),
+          case("ridge-dry-T-hips-50", corners=T_PLAN[0], kinds=T_PLAN[1], ends=["hip", "hip", "hip"], pitch=50.0)]
     c += [case("plan-small-4x3", corners=[(0, 0), (4, 0), (4, 3), (0, 3)]),
           case("plan-long-20x6", corners=[(0, 0), (20, 0), (20, 6), (0, 6)]),
           case("plan-turned-25", corners=turned(10, 6, 25)),
@@ -164,7 +168,7 @@ def build_case(k: dict) -> dict:
     st["plate"]["match"] = k["match"]
     if not k["match"]:
         st["plate"]["width"] = 0.100
-    st["ridge"].update(on=bool(k["ridge"]), fixing=k["ridge"] or "dry")
+    st["ridge"].update(on=bool(k["ridge"]), fixing=k["ridge"] or "dry", apex=k["apex"])
     if k["cut"]:
         st["eaves"]["cut"][-1] = k["cut"]
     if k["soffit"]:

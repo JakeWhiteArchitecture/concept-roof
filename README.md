@@ -106,11 +106,15 @@ fixing, on the Build-up step.
 
 | A hipped end | A hip's foot |
 |---|---|
-| ![The ridge stops where the hips meet; the hips are mitred on its line](docs/ridge-hipped-end.png) | ![A hip's foot: the tiles cut on both eaves lines, the hip iron in front](docs/ridge-hip-foot.png) |
+| ![A hipped end mitred three ways: the ridge and both hips meet in a point](docs/ridge-hipped-end.png) | ![A hip's foot: the tiles cut on both eaves lines, the hip iron in front](docs/ridge-hip-foot.png) |
 
 | An L's corner | A ridge's end at a verge |
 |---|---|
-| ![The hip stops at the edges of the two mitred ridges' tiles](docs/ridge-l-corner.png) | ![The ridge's end over a gablet's verge, closed with an end cap](docs/ridge-verge-end.png) |
+| ![An L's corner mitred three ways: both ridges and the hip meet in a point](docs/ridge-l-corner.png) | ![The ridge's end over a gablet's verge, closed with an end cap](docs/ridge-verge-end.png) |
+
+A mortar bedded ridge laid over the hips: the last ridge tile tipped up 3° over the hips' mitre.
+
+![The last ridge tile tipped up over the two mitred hips, their tops cut down under it](docs/ridge-over-the-hips.png)
 
 ### Overhangs on the plan
 
