@@ -67,12 +67,14 @@ OWN_MATERIALS = {
 }
 RIDGE_MATERIAL = "Ridge tile"
 DEFAULT_RIDGE = {  # half-round tiles along every ridge and hip, on the top layer
-    "on": True, "fixing": "dry",  # "dry": on a ridge batten; "mortar": bedded along each edge
+    "on": True, "fixing": "dry",  # "dry": on a ridge batten; "mortar": bedded
+    "bed": "solid",  # a bedded ridge's mortar: "solid" under the whole tile, or "edges": a bed along each edge
     "width": 0.250, "thickness": 0.015, "iron": True,  # a hip iron at the foot of each hip
     "material": "Ridge tile",  # the tiles' (and a dry ridge's end caps') material
     "apex": "mitre", "tilt": 10.0,  # where hips meet a ridge (mortar bedded): "mitre" three ways, or "over": the ridge's
 }                                   # last tile tipped up "tilt" degrees over the hips' mitre (about 10 clears them)
 RIDGE_APEX = {"mitre": "Three-way mitre", "over": "Ridge over the hips"}
+RIDGE_BEDS = {"solid": "Solid", "edges": "Along the edges"}
 RIDGE_TILE = 0.600  # the length of the ridge's last tile, tipped up over the hips' mitre
 RIDGE_FIXINGS = {"dry": "Dry ridge", "mortar": "Mortar bedded"}
 RIDGE_BATTEN = (0.050, 0.038, 0.010)  # a dry ridge's batten: wide, deep, and how far its bracket holds it over the apex
@@ -2487,9 +2489,9 @@ def ridge_runs(st: dict) -> list[dict]:
 
 
 def _end(planes: list, union: bool = False, verge: bool = False) -> dict:
-    """A run's end: its upright planes (normal, offset), each normal pointing out of the run. The run stops at the
-    nearest of them (`union`: at the farthest, so it reaches round a corner it must not cross); `verge`: a free ridge
-    end at a verge, closed with an end fill."""
+    """A run's end: its planes (normal, offset), each normal pointing out of the run. The run stops at the nearest of
+    them (`union`: at the farthest, so it reaches round a corner it must not cross); `verge`: a free end, closed with
+    an end fill (a ridge's at a verge, a hip's at its foot)."""
     one = []  # the same plane twice (a hip against two ridges in line, at a T) is one plane
     for n, off in planes:
         if not any(abs(off - o) < 1e-9 and all(abs(x - y) < 1e-9 for x, y in zip(n, m)) for m, o in one):
@@ -2576,6 +2578,8 @@ def _foot_planes(st: dict, run: dict, end: int) -> list:
 
 
 RIDGE_END = 0.020  # the fill closing a ridge's open end at a verge: mortar, or a dry ridge's end cap
+RIDGE_FOOT_RUN = 0.050  # a bedded hip's last tile runs on past the eaves corner (its centre line, this far), its end
+#                         filled with mortar; a dry hip's stops where its edges reach the eaves lines, with its end cap
 RIDGE_FACETS = 24  # the flat strips a ridge tile's half circle is made of, as near as the creases let them be even
 RIDGE_FACET_MIN = 0.010  # no strip of a tile's curve narrower: Lapin keeps points to 0.1 mm, which would bend a
 #                          narrower strip past the half degree at which it draws the fold as a line
@@ -2720,16 +2724,21 @@ def _section_of(st: dict, m: float, h0: float | None = None, arcs: tuple | None 
         head = h0 + r_in  # the batten up under the tile's crown, on its brackets
         parts.append(("Ridge batten", "Softwood", [(-bw / 2, head - bd), (bw / 2, head - bd), (bw / 2, head), (-bw / 2, head)]))
     else:
-        parts += [("Ridge mortar", "Mortar", poly) for poly, _ in _mortar_beds(st, m, h0)]
+        parts += [("Ridge mortar", "Mortar", poly) for poly, _ in _mortar_beds(st, m, h0, a_in)]
     return parts
 
 
-def _mortar_beds(st: dict, m: float, h0: float) -> list[tuple[list, list]]:
-    """A bedded ridge's two mortar beds across it: each (polygon (v, w), and for each corner whether it is up against
-    the tile rather than down on the tiles)."""
+def _mortar_beds(st: dict, m: float, h0: float, angles: list | None = None) -> list[tuple[list, list]]:
+    """A bedded ridge's mortar across it: each bed as (polygon (v, w), and for each corner whether it is up against
+    the tile rather than down on the tiles). Solid: one bed filling the tile, from its underside (its inner half circle
+    at `angles`) down to the tiles either side; along the edges: a bed under each edge."""
     ridge = st["ridge"]
     r_out = ridge["width"] / 2
     r_in = r_out - ridge["thickness"]
+    if ridge.get("bed", "solid") == "solid":
+        ring = _end_fill(st, m, h0, angles)
+        if ring:
+            return [(ring, [w + abs(v) * m > 1e-6 for v, w in ring])]  # clear of the tiles: up under the tile
     out = []
     for side in (1, -1):
         vs = [r_out - MORTAR_BED + MORTAR_BED * k / 12 for k in range(13)]
@@ -3086,7 +3095,7 @@ def ridge_parts(st: dict, colors: dict | None = None) -> list[dict]:
         if run["foot"] is not None:
             f = frames[r]
             h0 = _tile_centre(plan, f["m"]) if centres[r] is None else centres[r]
-            cuts[r][run["foot"]] = _square_foot(cuts[r][run["foot"]], run["foot"], f, h0, r_out)
+            cuts[r][run["foot"]] = _square_foot(cuts[r][run["foot"]], run["foot"], f, h0, r_out, bedded=not dry)
     out = []
 
     def part(name, key, shell):
@@ -3128,18 +3137,21 @@ def ridge_parts(st: dict, colors: dict | None = None) -> list[dict]:
     return out
 
 
-def _square_foot(cut: dict, end: int, frame: dict, h0: float, r_out: float) -> dict:
-    """A hip's foot cut square to the hip, on the one plane across it where the tile's two lower edges (on the tiles
-    either side) reach the lines of the eaves (`cut`'s planes): the end closed, on the hip iron."""
+def _square_foot(cut: dict, end: int, frame: dict, h0: float, r_out: float, bedded: bool = False) -> dict:
+    """A hip's foot cut square to the hip, on the hip iron: a dry hip's where the tile's two lower edges (on the tiles
+    either side) reach the lines of the eaves (`cut`'s planes), a bedded hip's run on RIDGE_FOOT_RUN past the eaves
+    corner. Its end is closed as a verge's is (a dry ridge's end cap, or mortar), the batten or bed stopping behind it."""
     pa, u, v, w = frame["pa"], frame["u"], frame["v"], frame["w"]
     coef = _end_coefs([cut], pa, u, v, w)
     if coef is None:
         return cut
     pick = min if end == 1 else max  # the run's start stops at the farthest in of its planes, its end at the nearest
-    reach = [pick(c[0] + c[1] * x + c[2] * h0 for c in coef[0]) for x in (r_out, -r_out)]
-    at = pick(reach)  # both edges within the eaves
+    if bedded:  # the corner, on the hip's line, then on past it
+        at = pick(c[0] for c in coef[0]) + (RIDGE_FOOT_RUN if end == 1 else -RIDGE_FOOT_RUN)
+    else:
+        at = pick(pick(c[0] + c[1] * x + c[2] * h0 for c in coef[0]) for x in (r_out, -r_out))  # both edges within the eaves
     n = u if end == 1 else tuple(-c for c in u)  # out of the run
-    return _end([(n, _dot(n, tuple(pa[i] + u[i] * at for i in range(3))))])
+    return _end([(n, _dot(n, tuple(pa[i] + u[i] * at for i in range(3))))], verge=True)
 
 
 def _inset(c: dict) -> dict:
@@ -4075,6 +4087,9 @@ class Wizard:
             apex = self.row(self.form, "Where hips meet it")
             self.choice(apex, RIDGE_APEX[ridge.get("apex", "mitre")], list(RIDGE_APEX.values()),
                         lambda v: self.pick_ridge_apex(next(k for k, t in RIDGE_APEX.items() if t == v)), width=18).pack(side="right")
+            bed = self.row(self.form, "Mortar under the tiles")
+            self.choice(bed, RIDGE_BEDS[ridge.get("bed", "solid")], list(RIDGE_BEDS.values()),
+                        lambda v: self.set_ridge("bed", next(k for k, t in RIDGE_BEDS.items() if t == v)), width=18).pack(side="right")
             if ridge.get("apex", "mitre") == "over":
                 self.entry(apex, f"{float(ridge.get('tilt', DEFAULT_RIDGE['tilt'])):g}", lambda v: self.set(ridge, "tilt", v, scale=1.0), width=4).pack(side="right", padx=6)
                 self.label(apex, "tipped °", quiet=True).pack(side="right")
@@ -4266,6 +4281,7 @@ class Wizard:
             ("Insulation", (f"{(rafter['thickness'] - st['fill']['void']) * 1000:g} mm {st['fill']['material']}, "
                             f"{st['fill']['void'] * 1000:g} mm ventilated void over it") if st["fill"].get("on") else "none"),
             ("Ridge and hips", (lambda r: f"half-round, {RIDGE_FIXINGS[r.get('fixing', 'dry')].lower()}"
+                                + (f" ({RIDGE_BEDS[r.get('bed', 'solid')].lower()})" if r.get("fixing") == "mortar" else "")
                                 + (", ridge over the hips" + f" tipped {float(r.get('tilt', DEFAULT_RIDGE['tilt'])):g}°"
                                    if r.get("fixing") == "mortar" and r.get("apex") == "over" else ", mitred")
                                 + (", hip irons" if r.get("iron") else "") if r.get("on") else "none")(st.get("ridge") or {})),

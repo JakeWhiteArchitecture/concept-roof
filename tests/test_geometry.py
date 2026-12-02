@@ -320,10 +320,11 @@ class Ridge(unittest.TestCase):
         self.assertEqual(sum(1 for p in at if math.dist(p, (7.0, 3.0)) < 1e-6), 3)  # the T's three ridges meet at its stem
 
     def test_both_fixings_build_closed_solids_resting_on_the_tiles(self):
-        for fixing, under in (("dry", "Ridge batten"), ("mortar", "Ridge mortar")):
+        for fixing, under, end in (("dry", "Ridge batten", "Ridge end cap"), ("mortar", "Ridge mortar", "Ridge end")):
             st = self.hipped(fixing)
             parts = cr.ridge_parts(st)
-            self.assertEqual({p["name"] for p in parts}, {"Ridge tiles", under, "Hip iron"}, fixing)
+            self.assertEqual({p["name"] for p in parts}, {"Ridge tiles", under, "Hip iron", end}, fixing)
+            self.assertEqual(sum(p["name"] == end for p in parts), 5, fixing)  # each hip's foot closed
             for part in parts:
                 self.assertTrue(all(c == 2 for c in edges_of(part["faces"]).values()), f"{fixing}, {part['name']}")
                 self.assertGreater(cr.signed_volume(part["faces"]), 0, f"{fixing}, {part['name']}")
@@ -413,6 +414,44 @@ class Ridge(unittest.TestCase):
             # first hip tile does over the corner
             self.assertGreater(min(gaps), -0.015)
             self.assertLess(max(gaps), 0.02)
+
+    def test_a_bedded_hips_foot_runs_on_past_the_eaves_corner_and_is_closed(self):
+        st = self.hipped("mortar")
+        plan = cr.as_plan(st)
+        runs = cr.ridge_runs(plan)
+        parts = cr.ridge_parts(st)
+        tiles = iter(p for p in parts if p["name"] == "Ridge tiles")
+        for run, tile in zip(runs, tiles):
+            if run["foot"] is None:
+                continue
+            f = cr._run_frame(plan, run)
+            out = f["u"] if run["foot"] == 1 else tuple(-c for c in f["u"])
+            foot = run["a"] if run["foot"] == 0 else run["b"]
+            u, pa = f["u"], f["pa"]
+            s_ = ((foot[0] - pa[0]) * u[0] + (foot[1] - pa[1]) * u[1]) / (u[0] ** 2 + u[1] ** 2)
+            corner = tuple(pa[i] + u[i] * s_ for i in range(3))  # the hip's line at the eaves corner
+            far = max(cr._dot(out, q) for fc in tile["faces"] for q in fc["outer"])
+            self.assertAlmostEqual(far - cr._dot(out, corner), cr.RIDGE_FOOT_RUN, places=5)  # its square end past the corner
+        self.assertEqual(sum(p["name"] == "Ridge end" for p in parts), 5)  # each end filled with mortar
+
+    def test_a_bedded_ridge_is_solid_under_its_tiles_unless_bedded_along_the_edges(self):
+        st = self.hipped("mortar")
+        def mortar(bed):
+            st["ridge"]["bed"] = bed
+            beds = [p for p in cr.ridge_parts(st) if p["name"] == "Ridge mortar"]
+            for p in beds:
+                self.assertEqual(cr.open_edges(p["faces"]), 0, bed)
+            return len(beds), sum(cr.signed_volume(p["faces"]) for p in beds)
+        (n_solid, v_solid), (n_edges, v_edges) = mortar("solid"), mortar("edges")
+        self.assertEqual(n_edges, 2 * n_solid)  # one bed under each tile, not one under each edge
+        self.assertGreater(v_solid, 1.5 * v_edges)  # filling it, crown and all
+        plan = cr.as_plan(st)
+        st["ridge"]["bed"] = "solid"
+        m = cr._run_frame(plan, cr.ridge_runs(plan)[0])["m"]
+        (ring, onto), = cr._mortar_beds(plan, m, cr._tile_centre(plan, m))
+        r_in = cr.DEFAULT_RIDGE["width"] / 2 - cr.DEFAULT_RIDGE["thickness"]
+        self.assertAlmostEqual(max(w for v, w in ring), cr._tile_centre(plan, m) + r_in, places=6)  # up to the crown
+        self.assertTrue(any(onto) and not all(onto))  # up under the tile, and down on the tiles
 
     def test_at_an_ls_corner_the_hip_stops_at_the_ridges_tiles(self):
         st = self.hipped("mortar")
