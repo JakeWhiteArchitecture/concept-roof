@@ -65,7 +65,10 @@ OWN_MATERIALS = {
 DEFAULT_RIDGE = {  # half-round tiles along every ridge and hip, on the top layer
     "on": True, "fixing": "dry",  # "dry": on a ridge batten; "mortar": bedded along each edge
     "width": 0.250, "thickness": 0.015, "iron": True,  # a hip iron at the foot of each hip
-}
+    "apex": "mitre", "tilt": 3.0,  # where hips meet a ridge (mortar bedded): "mitre" three ways, or "over": the ridge's
+}                                  # last tile tipped up "tilt" degrees over the hips' mitre
+RIDGE_APEX = {"mitre": "Three-way mitre", "over": "Ridge over the hips"}
+RIDGE_TILE = 0.300  # a ridge tile's length: the one tipped up over the hips' mitre
 RIDGE_FIXINGS = {"dry": "Dry ridge", "mortar": "Mortar bedded"}
 RIDGE_BATTEN = (0.050, 0.038, 0.010)  # a dry ridge's batten: wide, deep, and how far its bracket holds it over the apex
 MORTAR_BED = 0.075  # how far in from each edge of a ridge tile its mortar bed runs
@@ -186,6 +189,10 @@ def check(st: dict) -> list[str]:
             problems.append(f"{layer['name']}: its thickness must be between 1 and 1000 mm.")
     if any(abs(p) > 1 for p in st["eaves"]["proj"] + st["gable"]["proj"]):
         problems.append("A layer can run at most 1000 mm past or short of the overhang.")
+    ridge = st.get("ridge") or {}
+    if ridge.get("on") and ridge.get("fixing") == "mortar" and ridge.get("apex") == "over" \
+            and not 0 <= float(ridge.get("tilt", 3.0)) <= 20:
+        problems.append("The ridge's last tile can be tipped up between 0° and 20°.")
     plate = st["plate"]
     if plate["on"]:
         if not plate.get("match", True) and not 0.02 <= plate["width"] <= 0.4:
@@ -2414,6 +2421,17 @@ def ridge_runs(st: dict) -> list[dict]:
                     key = frozenset((tuple(round(c, 6) for c in e["a"]), tuple(round(c, 6) for c in e["b"])))
                     lines.setdefault(key, {"kind": e["line"], "a": tuple(e["a"]), "b": tuple(e["b"]), "slopes": []})["slopes"].append(slope)
     shift = gablet_shift(plan, len(plan["layers"]) - 1, False)
+    meeting: dict = {}  # the lines (of any kind) that end at each point
+    for slope in plan["slopes"]:
+        for loop in slope["loops"]:
+            for e in loop:
+                if e["kind"] == "line":
+                    key = frozenset((tuple(round(c, 6) for c in e["a"]), tuple(round(c, 6) for c in e["b"])))
+                    for p in (e["a"], e["b"]):
+                        meeting.setdefault(tuple(round(c, 6) for c in p), set()).add(key)
+
+    def met(p):
+        return len(meeting.get(tuple(round(c, 6) for c in p), ())) > 1
     runs = []
     for line in lines.values():
         if len(line["slopes"]) != 2:
@@ -2433,6 +2451,8 @@ def ridge_runs(st: dict) -> list[dict]:
                 span = None
                 break
             span = (min(ts), max(ts)) if span is None else (max(span[0], min(ts)), min(span[1], max(ts)))
+        if span:  # not past an end where other lines meet: a line Lapin splits (where a T's stem meets it) is two runs
+            span = (max(span[0], 0.0) if met(a) else span[0], min(span[1], math.dist(a, b)) if met(b) else span[1])
         if not span or span[1] - span[0] < 0.05:
             continue
         # over a gablet: the ridge runs on past its face, out to the verge
@@ -2548,37 +2568,55 @@ RIDGE_END = 0.020  # the fill closing a ridge's open end at a verge: mortar, or 
 
 def _tile_centre(st: dict, m: float) -> float:
     """How high the centre of a ridge tile's half circle stands over the apex line: its edges on the tiles either side,
-    or held up by the batten or the least mortar under it."""
+    unless that would bring its crown down into the apex (a dry ridge's batten is set to it), or held up by the least
+    mortar under it."""
     ridge = st["ridge"]
     r_out = ridge["width"] / 2
     r_in = r_out - ridge["thickness"]
-    _, bd, lift = RIDGE_BATTEN
-    floor = (lift + bd) if ridge.get("fixing", "dry") == "dry" else MORTAR_GAP
-    return max(-r_out * m, floor - r_in)
+    if ridge.get("fixing", "dry") == "dry":
+        return max(-r_out * m, MORTAR_GAP - r_in)  # on the tiles, or (steeper than about 40 degrees) its crown clear of the apex on the batten
+    return max(-r_out * m, MORTAR_GAP - r_in)
 
 
-def _end_fill(st: dict, m: float) -> list:
+def _end_fill(st: dict, m: float, h0: float | None = None) -> list:
     """The section of a ridge's end fill at a verge: what is open under the tile, between its underside (the inner
     half circle, then the foot of its wall) and the tiles either side, which fall m from the apex."""
     ridge = st["ridge"]
     r_out = ridge["width"] / 2
     r_in = r_out - ridge["thickness"]
-    h0 = _tile_centre(st, m)
+    h0 = _tile_centre(st, m) if h0 is None else h0
     n = 24
     under = [(r_in * math.cos(math.pi * k / n), h0 + r_in * math.sin(math.pi * k / n)) for k in range(n, -1, -1)]
     under = [(-r_out, h0)] + under + [(r_out, h0)]  # left to right
 
     def gap(p):
         return p[1] + abs(p[0]) * m
-    line = []  # the underside, cut where it comes down onto the tiles
+    runs, line = [], []  # the underside where it stands clear of the tiles, a run per stretch, cut where it meets them
     for p, q in zip(under, under[1:]):
         if gap(p) > 1e-6:
             line.append(p)
         if (gap(p) > 1e-6) != (gap(q) > 1e-6):
             f = gap(p) / (gap(p) - gap(q))
             line.append((p[0] + (q[0] - p[0]) * f, p[1] + (q[1] - p[1]) * f))
+            if gap(q) <= 1e-6:
+                runs.append(line)
+                line = []
     if gap(under[-1]) > 1e-6:
         line.append(under[-1])
+    runs.append(line)
+    # the stretch over the apex (slivers under a tile's raised edges are left: millimetres)
+    runs = [r for r in runs if len(r) >= 2 and r[0][0] <= 0.0 <= r[-1][0]]
+    if not runs:
+        return []
+    line = runs[0]
+    tidy = []  # no corner within 0.2 mm of the next (the underside meeting the tiles just by a corner of the arc)
+    for i, p in enumerate(line):
+        if tidy and math.dist(p, tidy[-1]) < 2e-4:
+            if i == len(line) - 1:
+                tidy[-1] = p  # keep the end, on the tiles
+            continue
+        tidy.append(p)
+    line = tidy
     if len(line) < 2:
         return []
     low = [(line[-1][0], -abs(line[-1][0]) * m), (0.0, 0.0), (line[0][0], -abs(line[0][0]) * m)]
@@ -2586,93 +2624,191 @@ def _end_fill(st: dict, m: float) -> list:
     return ring
 
 
-def _section_of(st: dict, m: float) -> list[tuple[str, str, list]]:
+def _section_of(st: dict, m: float, h0: float | None = None) -> list[tuple[str, str, list]]:
     """The parts of a run across it, as (name, material key, polygon (v, w)): v across, w up from the apex line, the two
-    tile surfaces falling m to each side. A half-round tile resting on them (or, steeper, held up by what is under it),
-    and under it a dry ridge's batten or a mortar bed along each edge."""
+    tile surfaces falling m to each side. A half-round tile, its centre h0 over the apex (_tile_centre unless given),
+    and under it a dry ridge's batten up under its crown, or a mortar bed along each edge."""
     ridge = st["ridge"]
     r_out = ridge["width"] / 2
     r_in = r_out - ridge["thickness"]
     dry = ridge.get("fixing", "dry") == "dry"
     bw, bd, lift = RIDGE_BATTEN
-    h0 = _tile_centre(st, m)
+    h0 = _tile_centre(st, m) if h0 is None else h0
     n = 24
     outer = [(r_out * math.cos(math.pi * k / n), h0 + r_out * math.sin(math.pi * k / n)) for k in range(n + 1)]
     inner = [(r_in * math.cos(math.pi * k / n), h0 + r_in * math.sin(math.pi * k / n)) for k in range(n, -1, -1)]
     parts = [("Ridge tiles", "tile", outer + inner)]
     if dry:
-        parts.append(("Ridge batten", "Softwood", [(-bw / 2, lift), (bw / 2, lift), (bw / 2, lift + bd), (-bw / 2, lift + bd)]))
+        head = h0 + r_in  # the batten up under the tile's crown, on its brackets
+        parts.append(("Ridge batten", "Softwood", [(-bw / 2, head - bd), (bw / 2, head - bd), (bw / 2, head), (-bw / 2, head)]))
     else:
-        for side in (1, -1):
-            vs = [r_out - MORTAR_BED + MORTAR_BED * k / 12 for k in range(13)]
-            vs = sorted(set(vs + ([r_in] if r_out - MORTAR_BED < r_in else [])))
-            top = [(v, h0 + math.sqrt(max(r_in * r_in - v * v, 0.0)) if v < r_in else h0) for v in vs]
-            low = [(v, -v * m) for v in vs]
-            keep = [k for k in range(len(vs)) if top[k][1] - low[k][1] > 1e-4]
-            if len(keep) < 2:
-                continue
-            poly = [low[k] for k in keep] + [top[k] for k in reversed(keep)]
-            parts.append(("Ridge mortar", "Mortar", [(side * v, w) for v, w in poly]))
+        parts += [("Ridge mortar", "Mortar", poly) for poly, _ in _mortar_beds(st, m, h0)]
     return parts
+
+
+def _mortar_beds(st: dict, m: float, h0: float) -> list[tuple[list, list]]:
+    """A bedded ridge's two mortar beds across it: each (polygon (v, w), and for each corner whether it is up against
+    the tile rather than down on the tiles)."""
+    ridge = st["ridge"]
+    r_out = ridge["width"] / 2
+    r_in = r_out - ridge["thickness"]
+    out = []
+    for side in (1, -1):
+        vs = [r_out - MORTAR_BED + MORTAR_BED * k / 12 for k in range(13)]
+        vs = sorted(set(vs + ([r_in] if r_out - MORTAR_BED < r_in else [])))
+        top = [(v, h0 + math.sqrt(max(r_in * r_in - v * v, 0.0)) if v < r_in else h0) for v in vs]
+        low = [(v, -v * m) for v in vs]
+        keep = [k for k in range(len(vs)) if top[k][1] - low[k][1] > 1e-4]
+        if len(keep) < 2:
+            continue
+        poly = [low[k] for k in keep] + [top[k] for k in reversed(keep)]
+        out.append(([(side * v, w) for v, w in poly], [False] * len(keep) + [True] * len(keep)))
+    return out
+
+
+def _clip_half(poly: list, g) -> list[list]:
+    """The parts of a simple polygon (v, w) where the affine g(point) >= 0, each a simple polygon: where the line
+    g = 0 crosses the polygon more than twice (across both legs of a half-round tile) there is more than one. A cut
+    within 0.1 mm of a corner is put at the corner (no sliver faces)."""
+    vals = [g(p) for p in poly]
+    vals = [v if abs(v) > 1e-12 else 1e-12 for v in vals]  # a corner on the line counts as inside
+    if all(v > 0 for v in vals):
+        return [list(poly)]
+    if all(v < 0 for v in vals):
+        return []
+    pts, cross = [], []  # the polygon with its crossings put in; which of its points are crossings
+    for i, p in enumerate(poly):
+        q = poly[(i + 1) % len(poly)]
+        if vals[i] > 0:
+            pts.append(p)
+        if (vals[i] > 0) != (vals[(i + 1) % len(poly)] > 0):
+            t = vals[i] / (vals[i] - vals[(i + 1) % len(poly)])
+            cross.append(len(pts))
+            pts.append((p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t))
+    # along the line, the crossings pair off: between each pair the polygon is inside
+    a0, b0 = cross[0], cross[1]
+    d = (pts[b0][0] - pts[a0][0], pts[b0][1] - pts[a0][1])
+    if abs(d[0]) + abs(d[1]) < 1e-15:
+        d = (1.0, 0.0)
+    along = sorted(cross, key=lambda c: pts[c][0] * d[0] + pts[c][1] * d[1])
+    partner = {}
+    for i in range(0, len(along) - 1, 2):
+        partner[along[i]], partner[along[i + 1]] = along[i + 1], along[i]
+    out, used = [], set()
+    n = len(pts)
+    for start in cross:
+        if start in used or (start + 1) % n in cross:
+            continue  # start where the polygon goes in
+        piece, i = [], start
+        while True:
+            used.add(i)
+            piece.append(pts[i])
+            j = (i + 1) % n
+            while j not in cross:
+                piece.append(pts[j])
+                j = (j + 1) % n
+            used.add(j)
+            piece.append(pts[j])
+            i = partner.get(j, j)
+            if i == start or i in used or len(piece) > 4 * n:
+                break
+        corners = list(poly)
+        tidy = []
+        for x in piece:
+            near = min(corners, key=lambda c: math.dist(c, x))
+            x = near if math.dist(near, x) < 1e-4 else x
+            if not tidy or x != tidy[-1]:
+                tidy.append(x)
+        while len(tidy) > 1 and tidy[0] == tidy[-1]:
+            tidy.pop()
+        if len(tidy) >= 3:
+            out.append(tidy)
+    return out
 
 
 def _run_solid(points: list, origin, u, v, w, ends) -> list[dict] | None:
     """A section (v, w) carried along u between its two ends (_end: planes, the run on the side away from their
-    normals), as a closed solid. An end of two planes (a hip mitred on the ridge's line, or cut on two eaves) is a
-    cap of two faces: the section is split where the planes cross it."""
+    normals), as a closed solid. Each end stops every point of the section at the nearest of its planes (`union`:
+    the farthest), so an end of several planes (a hip mitred on the ridge's line, cut on two eaves, a three-way
+    mitre) is a cap of a face per plane: the section split where the planes cross it, the pieces meeting inside it
+    where three planes meet."""
     pts = anticlockwise(points)
-    union = [e["union"] for e in ends]
-    ends = [e["planes"] for e in ends]
-
-    def at(qv, qw):
-        return tuple(origin[c] + v[c] * qv + w[c] * qw for c in range(3))
-
-    def reach(q, planes):  # how far along u from q each plane is
-        out = []
-        for n, off in planes:
+    coef = []  # per end, per plane: the distance along u to it as c0 + c1 v + c2 w
+    for e in ends:
+        row = []
+        for n, off in e["planes"]:
             nu = _dot(n, u)
             if abs(nu) < 1e-9:
                 return None
-            out.append((off - _dot(n, q)) / nu)
-        return out
-    if any(reach(at(*pts[0]), e) is None for e in ends):
-        return None
-    ring = []  # the section, with a point added wherever an end changes plane along an edge
-    for k in range(len(pts)):
-        p, q = pts[k], pts[(k + 1) % len(pts)]
-        ring.append(p)
-        for e in (0, 1):
-            if len(ends[e]) == 2:
-                (n1, d1), (n2, d2) = ends[e]
-                f = [reach(at(*x), [(n1, d1)])[0] - reach(at(*x), [(n2, d2)])[0] for x in (p, q)]
-                if f[0] * f[1] < 0 and min(abs(f[0]), abs(f[1])) > 1e-9:
-                    t = f[0] / (f[0] - f[1])
-                    ring.append((p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t))
-    ring = [x for k, x in enumerate(ring) if math.dist(x, ring[k - 1]) > 1e-7]
-    a, b = [], []
-    for x in ring:
-        q = at(*x)
-        r0, r1 = reach(q, ends[0]), reach(q, ends[1])
-        s0 = min(r0) if union[0] else max(r0)
-        s1 = max(r1) if union[1] else min(r1)
-        if s1 - s0 < 0.01:
-            return None
-        a.append(tuple(round(q[c] + u[c] * s0, 6) for c in range(3)))
-        b.append(tuple(round(q[c] + u[c] * s1, 6) for c in range(3)))
-    m = len(ring)
+            row.append(((off - _dot(n, origin)) / nu, -_dot(n, v) / nu, -_dot(n, w) / nu))
+        coef.append(row)
 
-    def caps(pts3, e):  # an end's cap: a face per plane, of the points on it (the split points are on both)
-        if len(ends[e]) == 1:
-            return [pts3]
+    def dist(c, x):
+        return c[0] + c[1] * x[0] + c[2] * x[1]
+    pick = [min if ends[0]["union"] else max, max if ends[1]["union"] else min]
+    sign = [-1.0 if ends[0]["union"] else 1.0, 1.0 if ends[1]["union"] else -1.0]  # the chosen plane is the one with the most sign * distance
+    pool: list = []
+
+    def snap(x):
+        for y in pool:
+            if abs(x[0] - y[0]) < 1e-9 and abs(x[1] - y[1]) < 1e-9:
+                return y
+        pool.append(x)
+        return x
+    for x in pts:
+        snap(x)  # the section's own corners first: a cut put at a corner takes the corner itself
+    pieces = []  # per end: the parts of the section that stop on each of its planes, with the plane
+    for e in (0, 1):
+        row = []
+        for k, ck in enumerate(coef[e]):
+            polys = [list(pts)]
+            for j, cj in enumerate(coef[e]):
+                if j != k:
+                    polys = [q for poly in polys for q in
+                             _clip_half(poly, lambda x, ck=ck, cj=cj, sg=sign[e]: sg * (dist(ck, x) - dist(cj, x)))]
+            for poly in polys:
+                poly = [snap(x) for x in poly]
+                poly = [x for i, x in enumerate(poly) if x is not poly[i - 1]]
+                if len(poly) >= 3 and abs(_area2(poly)) > 1e-12:
+                    row.append(poly)
+        pieces.append(row)
+    def filled(poly):  # a polygon with every pooled point that lies on its edges put in, in order
         out = []
-        for k in range(2):
-            on = [pts3[i] for i in range(m) if _on_plane(pts3[i], ends[e][k])]
-            if len(on) >= 3:
-                out.append(on)
-        return out
-    faces = [{"outer": f} for f in caps(a, 0)] + [{"outer": f[::-1]} for f in caps(b, 1)]
+        for i, p in enumerate(poly):
+            q = poly[(i + 1) % len(poly)]
+            out.append(p)
+            dx, dy = q[0] - p[0], q[1] - p[1]
+            size = dx * dx + dy * dy
+            if not size:
+                continue
+            on = []
+            for x in pool:
+                t = ((x[0] - p[0]) * dx + (x[1] - p[1]) * dy) / size
+                if 1e-9 < t < 1 - 1e-9 and abs((x[0] - p[0]) * dy - (x[1] - p[1]) * dx) / math.sqrt(size) < 1e-9:
+                    on.append((t, x))
+            out += [x for _, x in sorted(on, key=lambda tx: tx[0])]
+        return [x for i, x in enumerate(out) if x is not out[i - 1]]
+    ring = filled([snap(x) for x in pts])  # the section, with every point where an end changes plane along its edge
+    pieces = [[filled(piece) for piece in row] for row in pieces]
+
+    def pos(x, e):
+        s_ = pick[e](dist(c, x) for c in coef[e])
+        q = tuple(origin[c] + v[c] * x[0] + w[c] * x[1] + u[c] * s_ for c in range(3))
+        return tuple(round(c, 6) for c in q)
+    a = [pos(x, 0) for x in ring]
+    b = [pos(x, 1) for x in ring]
+    for x in ring:
+        if pick[1](dist(c, x) for c in coef[1]) - pick[0](dist(c, x) for c in coef[0]) < 0.01:
+            return None
+    m = len(ring)
+    faces = [{"outer": [pos(x, 0) for x in piece]} for piece in pieces[0]]
+    faces += [{"outer": [pos(x, 1) for x in piece][::-1]} for piece in pieces[1]]
     faces += [{"outer": [a[(i + 1) % m], a[i], b[i], b[(i + 1) % m]]} for i in range(m)]
     return outward(faces)
+
+
+def _area2(poly: list) -> float:
+    return sum(p[0] * q[1] - q[0] * p[1] for p, q in zip(poly, poly[1:] + poly[:1]))
 
 
 def _on_plane(p, plane, tol=2e-6):
@@ -2680,9 +2816,158 @@ def _on_plane(p, plane, tol=2e-6):
     return abs(n[0] * p[0] + n[1] * p[1] + n[2] * p[2] - off) < tol
 
 
+def _run_frame(plan: dict, run: dict) -> dict:
+    """A run's frame: its start on the tiles' top (pa), along it (u), across it (v), up out of it (w, between the
+    two slopes' normals), and how steeply the tiles fall away to each side across it (m)."""
+    (za, na), (zb, nb) = (_top_plane(plan, sl) for sl in run["slopes"])
+    a, b = run["a"], run["b"]
+    pa = (a[0], a[1], za(a))
+    pb = (b[0], b[1], za(b))
+    u = _unit(tuple(pb[c] - pa[c] for c in range(3)))
+    w = _unit(tuple(na[c] + nb[c] for c in range(3)))
+    w = _unit(tuple(w[c] - _dot(w, u) * u[c] for c in range(3)))
+    v = _cross(u, w)
+    e = _unit(_cross(u, na))  # the first slope's surface, across the run
+    ev, ew = _dot(e, v), _dot(e, w)
+    return {"pa": pa, "u": u, "v": v, "w": w, "m": abs(ew / ev) if abs(ev) > 1e-9 else 1.0}
+
+
+def _three_way(plan: dict, runs: list, frames: list, cuts: list) -> list:
+    """Ridge tiles mitred where runs meet (at a hipped end, an L's corner, a T), so they meet edge to edge and no
+    saddle is needed. Every tile's axis is raised to pass through one point over each meeting (a level ridge's centre
+    c over its apex, a hip's c times the cosine of its rise: c set so no run sits lower than it would on its own, the
+    ridge's brackets or bed lifted to it); two half-round tiles whose axes meet then meet on the plane that bisects
+    them, and each run is cut on that plane against every other run there. Returns each run's centre height h0 and
+    changes `cuts` at the meetings."""
+    r_out = plan["ridge"]["width"] / 2
+    cos = [math.hypot(f["u"][0], f["u"][1]) for f in frames]
+    c = max(_tile_centre(plan, f["m"]) / k for f, k in zip(frames, cos))
+    h0 = [c * k for k in cos]
+    nodes: dict = {}
+    for r, run in enumerate(runs):
+        for end, p in ((0, run["a"]), (1, run["b"])):
+            nodes.setdefault((round(p[0], 4), round(p[1], 4)), []).append((r, end))
+    for ends in nodes.values():
+        if len(ends) < 2:
+            continue
+        r0, e0 = ends[0]
+        f0 = frames[r0]
+        p = runs[r0]["a"] if e0 == 0 else runs[r0]["b"]
+        # the meeting on the tiles' top, then c up from it
+        z = f0["pa"][2] + f0["u"][2] * (math.dist(p, f0["pa"][:2]) / max(cos[r0], 1e-12))
+        point = (p[0], p[1], z + c)
+        for r, end in ends:
+            t = frames[r]["u"] if end == 1 else tuple(-x for x in frames[r]["u"])  # along the axis, into the meeting
+            planes = []
+            for o, oe in ends:
+                if (o, oe) == (r, end):
+                    continue
+                to = frames[o]["u"] if oe == 1 else tuple(-x for x in frames[o]["u"])
+                n = _unit(tuple(t[i] - to[i] for i in range(3)))
+                planes.append((n, _dot(n, point)))
+            cuts[r][end] = _end(planes)
+    return h0
+
+
+def _cocked_ends(plan: dict, runs: list, frames: list, cuts: list) -> dict:
+    """A bedded ridge "over the hips": at each hipped end the hips are mitred on the ridge's line and stop where it
+    ends (as _run_cuts cuts them), and the ridge's last tile is tipped up about a hinge RIDGE_TILE - half its width
+    back, running on half its width past the hips' meeting so it covers their mitre, tipped up by the setting's
+    angle; the hips' top ends are cut to fit under it (as they are on site). Returns, per ridge run, {end: the
+    tipped tile's frame}, and changes `cuts`: the ridge's end to the hinge's joint, the hips' ends under the tile."""
+    ridge = plan["ridge"]
+    r_out = ridge["width"] / 2
+    r_in = r_out - ridge["thickness"]
+    nodes: dict = {}
+    for r, run in enumerate(runs):
+        for end, p in ((0, run["a"]), (1, run["b"])):
+            nodes.setdefault((round(p[0], 4), round(p[1], 4)), []).append((r, end))
+    out: dict = {}
+    for ends in nodes.values():
+        ridges = [(r, e) for r, e in ends if runs[r]["kind"] == "ridge"]
+        hips = [(r, e) for r, e in ends if runs[r]["kind"] == "hip"]
+        if len(ridges) != 1 or len(hips) < 2:
+            continue
+        r, e = ridges[0]
+        run, f = runs[r], frames[r]
+        if math.dist(run["a"], run["b"]) < RIDGE_TILE + 0.05:
+            continue
+        h0 = _tile_centre(plan, f["m"])
+        node = run["a"] if e == 0 else run["b"]
+        t = f["u"] if e == 1 else tuple(-x for x in f["u"])  # along the ridge (level) into the meeting
+        t = _unit((t[0], t[1], 0.0))
+        apex = (node[0], node[1], f["pa"][2])
+        axis = tuple(apex[i] + f["w"][i] * h0 for i in range(3))
+        back = RIDGE_TILE - r_out  # the hinge, back from the meeting
+        angle = math.radians(float(ridge.get("tilt", 3.0)))
+        tp = tuple(t[i] * math.cos(angle) + f["w"][i] * math.sin(angle) for i in range(3))
+        wp = tuple(-t[i] * math.sin(angle) + f["w"][i] * math.cos(angle) for i in range(3))
+        hinge = tuple(axis[i] - t[i] * back for i in range(3))
+        # the hips' top ends cut to fit under the tipped tile: under each face of its underside's upper half
+        under = []
+        # only the faces flatter than the roof: carried on down and out, a steeper one would cut into the hips far
+        # from the meeting
+        flat = math.radians(max(float(plan["pitch"]) - 2.0, 1.0))
+        for k in range(24):
+            if abs(math.pi / 2 - math.pi * (k + 0.5) / 24) >= flat:
+                continue
+            ps = [tuple(hinge[i] + _cross(tp, wp)[i] * r_in * math.cos(math.pi * j / 24) + wp[i] * r_in * math.sin(math.pi * j / 24)
+                        for i in range(3)) for j in (k, k + 1)]
+            nk = _unit(_cross(tuple(ps[1][i] - ps[0][i] for i in range(3)), tp))
+            if _dot(nk, tuple(ps[0][i] - hinge[i] for i in range(3))) < 0:
+                nk = tuple(-x for x in nk)  # away from the tile's axis: the hips keep the side under it
+            under.append((nk, _dot(nk, ps[0])))
+        for o, oe in hips:  # each hip only with the faces its far end stands clear under
+            fo = frames[o]
+            length = math.dist(runs[o]["a"], runs[o]["b"]) / max(math.hypot(fo["u"][0], fo["u"][1]), 1e-9)
+            far = fo["pa"] if oe == 1 else tuple(fo["pa"][i] + fo["u"][i] * length for i in range(3))
+            ho = _tile_centre(plan, fo["m"])
+            marks = [tuple(far[i] + fo["w"][i] * (ho + r_out) for i in range(3))] + [
+                tuple(far[i] + fo["v"][i] * side * r_out + fo["w"][i] * ho for i in range(3)) for side in (1, -1)]
+            keep = [(n_, off) for n_, off in under if all(_dot(n_, q) < off - 0.01 for q in marks)]
+            cuts[o][oe] = _end(cuts[o][oe]["planes"] + keep)
+        n = _unit(tuple(t[i] + tp[i] for i in range(3)))  # the joint at the hinge: the plane between the two tiles
+        cuts[r][e] = _end([(n, _dot(n, hinge))])
+        out.setdefault(r, {})[e] = {"t": t, "tp": tp, "wp": wp, "vp": _cross(tp, wp), "hinge": hinge, "h0": h0,
+                                    "apex": apex, "back": back, "angle": angle, "joint": n, "reach": r_out}
+    return out
+
+
+def _cocked_parts(plan: dict, f: dict, c: dict, part) -> list[dict]:
+    """The tipped-up last tile of a ridge over the hips (_cocked_ends: `c`), and the mortar under it, thickened to
+    follow it up from the hinge to the hips' meeting."""
+    out = []
+    t, tp, wp, vp, hinge = c["t"], c["tp"], c["wp"], c["vp"], c["hinge"]
+    origin = tuple(hinge[i] - wp[i] * c["h0"] for i in range(3))  # the tipped tile's own apex line, at the hinge
+    tip = tuple(c["apex"][i] + t[i] * c["reach"] for i in range(3))
+    ends = [_end([(tuple(-x for x in c["joint"]), -_dot(c["joint"], hinge))]),
+            _end([((t[0], t[1], 0.0), t[0] * tip[0] + t[1] * tip[1])])]
+    shell = _run_solid(_section_of(plan, f["m"], c["h0"])[0][2], origin, tp, vp, wp, ends)
+    if shell:
+        out.append(part("Ridge tiles", "tile", shell))
+    rise = c["back"] * math.tan(c["angle"])
+    z = f["w"]
+    for poly, onto in _mortar_beds(plan, f["m"], c["h0"]):
+        def at(x, s_, lift):
+            return tuple(round(c["apex"][i] + t[i] * s_ + f["v"][i] * x[0] + z[i] * (x[1] + lift), 6) for i in range(3))
+        a = [at(x, -c["back"], 0.0) for x in poly]
+        b = [at(x, 0.0, rise if up else 0.0) for x, up in zip(poly, onto)]
+        k = len(poly)
+        faces = [{"outer": a}, {"outer": b[::-1]}]
+        for i in range(k):
+            j = (i + 1) % k
+            if onto[i] == onto[j]:
+                faces.append({"outer": [a[j], a[i], b[i], b[j]]})
+            else:  # where the bed's top meets its foot the side twists: two triangles
+                faces += [{"outer": [a[j], a[i], b[i]]}, {"outer": [a[j], b[i], b[j]]}]
+        out.append(part("Ridge mortar", "Mortar", outward(faces)))
+    return out
+
+
 def ridge_parts(st: dict, colors: dict | None = None) -> list[dict]:
     """The ridge and hip tiles, with what holds them (a dry ridge's batten, or a mortar bed) and a hip iron at each hip's
-    foot: a part for each piece of each run, each a closed solid."""
+    foot: a part for each piece of each run, each a closed solid. A dry ridge's runs are mitred three ways where
+    they meet (_three_way)."""
     ridge = st.get("ridge") or {}
     if not ridge.get("on") or not is_plan(st) and "outline" not in st:
         return []
@@ -2692,36 +2977,35 @@ def ridge_parts(st: dict, colors: dict | None = None) -> list[dict]:
     top = st["layers"][-1]
     runs = ridge_runs(plan)
     cuts = _run_cuts(plan, runs, ridge["width"])
+    frames = [_run_frame(plan, run) for run in runs]
+    dry = ridge.get("fixing", "dry") == "dry"
+    over = not dry and ridge.get("apex", "mitre") == "over"
+    cocked = _cocked_ends(plan, runs, frames, cuts) if over else {}
+    centres = _three_way(plan, runs, frames, cuts) if runs and not over else [None] * len(runs)
     out = []
-    for run, (cut0, cut1) in zip(runs, cuts):
-        (za, na), (zb, nb) = (_top_plane(plan, sl) for sl in run["slopes"])
-        a, b = run["a"], run["b"]
-        pa = (a[0], a[1], za(a))
-        pb = (b[0], b[1], za(b))
-        u = _unit(tuple(pb[c] - pa[c] for c in range(3)))
-        w = _unit(tuple(na[c] + nb[c] for c in range(3)))
-        w = _unit(tuple(w[c] - _dot(w, u) * u[c] for c in range(3)))
-        v = _cross(u, w)
-        e = _unit(_cross(u, na))  # the first slope's surface, across the run
-        ev, ew = _dot(e, v), _dot(e, w)
-        m = abs(ew / ev) if abs(ev) > 1e-9 else 1.0
-        dry = ridge.get("fixing", "dry") == "dry"
 
-        def part(name, key, shell):
-            material = top.get("material") if key == "tile" else key
-            p = {"name": name, "color": colors.get(material or "") or (layer_color(top, colors) if key == "tile" else
-                                                                       OWN_MATERIALS.get(key, {}).get("color", "#b8b8b8")),
-                 "faces": shell}
-            if material:
-                p["material"] = material
-            return p
-        for name, key, poly in _section_of(plan, m):
-            # under the tile, the batten or mortar stops at a verge's end fill
+    def part(name, key, shell):
+        material = top.get("material") if key == "tile" else key
+        p = {"name": name, "color": colors.get(material or "") or (layer_color(top, colors) if key == "tile" else
+                                                                   OWN_MATERIALS.get(key, {}).get("color", "#b8b8b8")),
+             "faces": shell}
+        if material:
+            p["material"] = material
+        return p
+    for r, (run, (cut0, cut1), f, h0) in enumerate(zip(runs, cuts, frames, centres)):
+        pa, u, v, w, m = f["pa"], f["u"], f["v"], f["w"], f["m"]
+        tipped = cocked.get(r, {})
+        for name, key, poly in _section_of(plan, m, h0):
+            # under the tile, the batten or mortar stops at a verge's end fill, or (plumb) at a tipped tile's hinge
             ends = [_inset(c) if key != "tile" and c["verge"] else c for c in (cut0, cut1)]
+            for e, c in tipped.items():
+                if key != "tile":
+                    at = tuple(c["apex"][i] - c["t"][i] * c["back"] for i in range(3))
+                    ends[e] = _end([((c["t"][0], c["t"][1], 0.0), c["t"][0] * at[0] + c["t"][1] * at[1])])
             shell = _run_solid(poly, pa, u, v, w, ends)
             if shell:
                 out.append(part(name, key, shell))
-        fill = _end_fill(plan, m)
+        fill = _end_fill(plan, m, h0)
         for c in (cut0, cut1):
             if c["verge"] and fill:
                 (n, off), = c["planes"]
@@ -2729,6 +3013,8 @@ def ridge_parts(st: dict, colors: dict | None = None) -> list[dict]:
                 shell = _run_solid(fill, pa, u, v, w, [c, inner] if c is cut0 else [inner, c])
                 if shell:
                     out.append(part("Ridge end cap" if dry else "Ridge end", "tile" if dry else "Mortar", shell))
+        for c in tipped.values():
+            out += _cocked_parts(plan, f, c, part)
         if ridge.get("iron") and run["foot"] is not None:
             out += _hip_iron(run, pa, u, v, w, (cut0 if run["foot"] == 0 else cut1)["planes"][0], colors)
     return out
@@ -3658,6 +3944,13 @@ class Wizard:
                     self.pick_ridge, width=14).pack(side="right")
         if ridge["on"]:
             self.check(line, "hip irons", ridge.get("iron", True), lambda v: self.set_ridge("iron", v)).pack(side="right", padx=8)
+        if ridge["on"] and ridge.get("fixing", "dry") == "mortar":
+            apex = self.row(self.form, "Where hips meet the ridge")
+            self.choice(apex, RIDGE_APEX[ridge.get("apex", "mitre")], list(RIDGE_APEX.values()),
+                        lambda v: self.pick_ridge_apex(next(k for k, t in RIDGE_APEX.items() if t == v)), width=18).pack(side="right")
+            if ridge.get("apex", "mitre") == "over":
+                self.entry(apex, f"{float(ridge.get('tilt', 3.0)):g}", lambda v: self.set(ridge, "tilt", v, scale=1.0), width=4).pack(side="right", padx=6)
+                self.label(apex, "tipped up (°)", quiet=True).pack(side="right")
         self.label(self.form, "The soffit and the notch act on the rafter zone, and the layers under it stop at the wall. "
                    "A material is a name: Lapin makes it if the project has none of that name.",
                    quiet=True, wraplength=420, justify="left").pack(anchor="w", pady=(12, 0))
@@ -3669,6 +3962,10 @@ class Wizard:
         ridge = self.st["ridge"]
         ridge["on"] = value != "none"
         ridge["fixing"] = next((k for k, t in RIDGE_FIXINGS.items() if t == value), ridge.get("fixing", "dry"))
+        self.render()
+
+    def pick_ridge_apex(self, value: str) -> None:
+        self.st["ridge"]["apex"] = value
         self.render()
 
     def set_ridge(self, key: str, value) -> None:
@@ -3842,6 +4139,8 @@ class Wizard:
             ("Insulation", (f"{(rafter['thickness'] - st['fill']['void']) * 1000:g} mm {st['fill']['material']}, "
                             f"{st['fill']['void'] * 1000:g} mm ventilated void over it") if st["fill"].get("on") else "none"),
             ("Ridge and hips", (lambda r: f"half-round, {RIDGE_FIXINGS[r.get('fixing', 'dry')].lower()}"
+                                + (", ridge over the hips" + f" tipped {float(r.get('tilt', 3.0)):g}°"
+                                   if r.get("fixing") == "mortar" and r.get("apex") == "over" else ", mitred")
                                 + (", hip irons" if r.get("iron") else "") if r.get("on") else "none")(st.get("ridge") or {})),
             ("Soffit", "flat" if st["eaves"]["soffit"] == "flat" else "follows the slope"),
             ("Wall plate", (lambda p: f"{round((p['h1'] - p['h0']) * 1000, 1):g} × {st['plate']['depth'] * 1000:g} on {p['skin']}, notch {round(p['notch'] * 1000)}"

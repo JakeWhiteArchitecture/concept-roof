@@ -90,9 +90,14 @@ Half-round tiles (250 mm wide, 15 mm thick, of the top layer's material) run alo
 resting on the tiles either side. A **dry ridge** sits on a 50 x 38 mm timber ridge batten held over the apex; a
 **mortar bedded** ridge sits on a mortar bed under each edge, 75 mm in from the edge. A ridge runs out to the verges
 (over a gablet, out to its verge too), and its open end is closed there: a dry ridge with an end cap, a bedded one
-with mortar. At a hipped end the ridge stops where the hips meet, and the two hips are
-mitred on the ridge's line and stop there too: on site a lead saddle or an apex tile covers that joint. Where two
-ridges meet (an L's corner) they are mitred, and the hip there stops at the edges of their tiles. A hip runs out to its foot, its tiles cut on the line of the eaves each side,
+with mortar. Where runs meet (a hipped end, an L's corner, a T) the tiles are **mitred three ways**: every tile's axis passes
+through one point over the meeting, so each pair meets edge to edge on the plane between them and no saddle is
+needed. The hips rest on the tiles and the ridge is lifted to meet them (about 30 mm at 40°, on a dry ridge's
+brackets or a deeper bed). A mortar bedded ridge can instead be laid **over the hips**: the hips are mitred
+into each other on the ridge's line, the ridge's last tile is tipped up (3° by default) and runs on half its width
+past their meeting to cover the mitre, the mortar under it is thickened to follow, and the hips' top ends are cut
+down to fit under it, as they are on site. Steeper than about 40° a half-round tile cannot rest on its edges, so it
+sits up on the apex with its crown 10 mm clear. A hip runs out to its foot, its tiles cut on the line of the eaves each side,
 with a galvanised hip iron under the first tile; a half hip's hips stop plain at the raised eave.
 
 The ridge and hip tiles are an element of their own (an IFC roof covering, ROOFING), with the batten or mortar and the hip
