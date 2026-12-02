@@ -320,12 +320,13 @@ class Ridge(unittest.TestCase):
         self.assertEqual(sum(1 for p in at if math.dist(p, (7.0, 3.0)) < 1e-6), 3)  # the T's three ridges meet at its stem
 
     def test_both_fixings_build_closed_solids_resting_on_the_tiles(self):
-        for fixing, under, end in (("dry", "Ridge batten", "Ridge end cap"), ("mortar", "Ridge mortar", None)):
+        for fixing, under, end in (("dry", "Ridge batten", "Ridge end cap"), ("mortar", "Ridge mortar", "Hip foot mortar")):
             st = self.hipped(fixing)
+            st["ridge"]["iron"] = True
             parts = cr.ridge_parts(st)
-            self.assertEqual({p["name"] for p in parts}, {"Ridge tiles", under, "Hip iron"} | ({end} if end else set()), fixing)
-            if end:  # each dry hip's foot closed with an end cap; a bedded one's mortar runs out to its end
-                self.assertEqual(sum(p["name"] == end for p in parts), 5, fixing)
+            self.assertEqual({p["name"] for p in parts}, {"Ridge tiles", under, "Hip iron", end}, fixing)
+            # each dry hip's foot closed with an end cap; under a bedded one's, mortar each side in place of the tiles
+            self.assertEqual(sum(p["name"] == end for p in parts), 5 if fixing == "dry" else 10, fixing)
             for part in parts:
                 self.assertTrue(all(c == 2 for c in edges_of(part["faces"]).values()), f"{fixing}, {part['name']}")
                 self.assertGreater(cr.signed_volume(part["faces"]), 0, f"{fixing}, {part['name']}")
@@ -418,6 +419,7 @@ class Ridge(unittest.TestCase):
 
     def test_a_bedded_hip_runs_on_to_be_cut_off_flush_with_the_tiles_square_cut_eaves(self):
         st = self.hipped("mortar")
+        st["ridge"]["iron"] = True
         self.assertEqual(st["eaves"]["cut"][-1], "square")
         plan = cr.as_plan(st)
         runs = cr.ridge_runs(plan)
@@ -449,6 +451,25 @@ class Ridge(unittest.TestCase):
             planes = cr._foot_planes(plan, run, run["foot"], square=True)
             for n, off in planes:
                 self.assertTrue(any(abs(cr._dot(n, q) - off) < 1e-4 for p in mortar for fc in p["faces"] for q in fc["outer"]))
+
+    def test_under_a_bedded_hips_foot_the_tiles_give_way_to_mortar(self):
+        st = self.hipped("mortar")
+        plan = cr.as_plan(st)
+        top = len(plan["layers"]) - 1
+        notched = sum(cr.signed_volume(s) for s in cr.plan_layer_shells(plan, top))
+        blocks = [p for p in cr.ridge_parts(st) if p["name"] == "Hip foot mortar"]
+        self.assertEqual(len(blocks), 10)  # each side of each of the five hips
+        for p in blocks:
+            self.assertEqual(cr.open_edges(p["faces"]), 0)
+            self.assertGreater(cr.signed_volume(p["faces"]), 0)
+            pts = [q for f in p["faces"] for q in f["outer"]]
+            self.assertLess(max(math.dist(a[:2], b[:2]) for a in pts for b in pts), 0.6)  # a block at the foot, no more
+        st["ridge"]["fixing"] = "dry"
+        whole = sum(cr.signed_volume(s) for s in cr.plan_layer_shells(cr.as_plan(st), top))
+        self.assertAlmostEqual(notched + sum(cr.signed_volume(p["faces"]) for p in blocks), whole, delta=2e-5)  # the tiles' place
+        st["ridge"]["iron"] = True
+        self.assertFalse(any(p["name"] == "Hip foot mortar" for p in cr.ridge_parts(st)))  # a dry hip keeps its tiles
+        self.assertFalse(cr.DEFAULT_RIDGE["iron"])  # no hip irons at concept stage, unless asked for
 
     def test_a_bedded_ridge_is_solid_under_its_tiles_unless_bedded_along_the_edges(self):
         st = self.hipped("mortar")
