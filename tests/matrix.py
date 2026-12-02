@@ -104,7 +104,7 @@ SHAPES = {
 
 BASE = {"corners": RECT, "kinds": RECT_KINDS, "pitch": 35.0, "eaves": 0.3, "gable": 0.2, "walls": "cavity", "layers": "four",
         "not_structural": (), "fill": True, "plate": True, "match": True, "cut": None, "soffit": None, "ends": None,
-        "origin": (0.0, 0.0), "refuse": False}
+        "origin": (0.0, 0.0), "refuse": False, "ridge": "dry"}  # ridge: the ridge and hip tiles' fixing, or None for none
 
 
 def case(name, **changes):
@@ -122,6 +122,11 @@ def cases():
           case("walls-none-structural", not_structural=(0, 1, 2, 3))]
     c += [case("fill-off", fill=False), case("plate-off", plate=False), case("plate-width-set", match=False),
           case("eaves-square-flat", cut="square", soffit="flat"), case("eaves-flat-soffit", soffit="flat")]
+    c += [case("ridge-off", ridge=None), case("ridge-mortar", ridge="mortar"),
+          case("ridge-mortar-hip-hip", ridge="mortar", ends=["hip", "hip"]),
+          case("ridge-mortar-60", ridge="mortar", pitch=60.0), case("ridge-dry-15", pitch=15.0, ends=["hip", "half"]),
+          case("ridge-L-hips", corners=L_PLAN[0], kinds=L_PLAN[1], ends=["hip", "hip"]),
+          case("ridge-T-mortar-hips", corners=T_PLAN[0], kinds=T_PLAN[1], ridge="mortar", ends=["hip", "hip", "hip"])]
     c += [case("plan-small-4x3", corners=[(0, 0), (4, 0), (4, 3), (0, 3)]),
           case("plan-long-20x6", corners=[(0, 0), (20, 0), (20, 6), (0, 6)]),
           case("plan-turned-25", corners=turned(10, 6, 25)),
@@ -159,6 +164,7 @@ def build_case(k: dict) -> dict:
     st["plate"]["match"] = k["match"]
     if not k["match"]:
         st["plate"]["width"] = 0.100
+    st["ridge"].update(on=bool(k["ridge"]), fixing=k["ridge"] or "dry")
     if k["cut"]:
         st["eaves"]["cut"][-1] = k["cut"]
     if k["soffit"]:
@@ -172,8 +178,8 @@ def build_case(k: dict) -> dict:
 
 
 def run(k: dict) -> dict:
-    row = {"case": k["name"], "check": "", "closed": "", "volume": "", "walls": "", "poke": "", "plates": "", "rebuild": "",
-           "time": "", "note": ""}
+    row = {"case": k["name"], "check": "", "closed": "", "volume": "", "ridge": "", "walls": "", "poke": "", "plates": "",
+           "rebuild": "", "time": "", "note": ""}
     lt.stop_scripts()
     try:
         made = build_case(k)
@@ -206,6 +212,13 @@ def run(k: dict) -> dict:
     ours = sum(cr.signed_volume(p["faces"]) for p in cr.roof_parts(st))
     theirs = lt.roof_volume(roof)
     row["volume"] = "ok" if theirs is not None and abs(theirs - ours) <= 0.005 * ours else f"FAIL {theirs} vs {ours:.4f}"
+    want = sum(cr.signed_volume(p["faces"]) for p in cr.ridge_parts(st))
+    made = st.get("ridge_made")
+    if not want:
+        row["ridge"] = "ok" if not made else "FAIL made, none wanted"
+    else:
+        got = lt.roof_volume(made) if made else None
+        row["ridge"] = "ok" if got is not None and abs(got - want) <= 0.01 * want else f"FAIL {got} vs {want:.4f}"
     bad = lt.problems(ctx["walls"])
     row["walls"] = "ok" if not bad else f"FAIL {len(bad)}"
     through, uncovered = lt.poking_through(ctx["walls"])
@@ -228,7 +241,7 @@ def run(k: dict) -> dict:
     return row
 
 
-COLUMNS = ["check", "closed", "volume", "walls", "poke", "plates", "rebuild", "time"]
+COLUMNS = ["check", "closed", "volume", "ridge", "walls", "poke", "plates", "rebuild", "time"]
 
 
 def failed(row) -> bool:

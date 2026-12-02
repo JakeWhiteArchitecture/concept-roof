@@ -233,7 +233,82 @@ class Solids(unittest.TestCase):
         self.assertEqual(names[-1], "Tiling zone")
         self.assertEqual(set(names[:-1]), {"Rafter zone", "Insulation"})  # the rafter zone in pieces round the insulation
         self.assertEqual(parts[-1]["color"], "#b0563d")
+        ridge = cr.ridge_parts(settings(), {"Clay tile": "#b0563d"})  # an element of their own
+        self.assertEqual([p["name"] for p in ridge], ["Ridge tiles", "Ridge batten"])
+        self.assertEqual(ridge[0]["color"], "#b0563d")  # in the tiles' own material
+        self.assertEqual(ridge[1]["material"], "Softwood")
         self.assertEqual(parts[0]["material"], "Rafter zone")  # its own material, drawn like an air space
+
+
+class Ridge(unittest.TestCase):
+    """Half-round tiles along the ridges and hips, on a batten (dry) or a mortar bed, a hip iron at each hip's foot."""
+
+    def hipped(self, fixing="dry"):
+        st = Ends().plan("L")
+        st["ends"] = {k: {"form": "hip"} for k in cr.find_ends(st)}
+        cr.apply_ends(st)
+        st["ridge"] = dict(cr.DEFAULT_RIDGE, fixing=fixing)
+        return st
+
+    def test_every_ridge_and_hip_gets_a_run(self):
+        runs = cr.ridge_runs(cr.as_plan(self.hipped()))
+        kinds = sorted(r["kind"] for r in runs)
+        self.assertEqual(kinds.count("ridge"), 2)
+        self.assertEqual(kinds.count("hip"), 5)  # two at each hipped end, one at the L's outside corner
+        self.assertEqual(sum(r["foot"] is not None for r in runs), 5)
+
+    def test_both_fixings_build_closed_solids_resting_on_the_tiles(self):
+        for fixing, under in (("dry", "Ridge batten"), ("mortar", "Ridge mortar")):
+            st = self.hipped(fixing)
+            parts = cr.ridge_parts(st)
+            self.assertEqual({p["name"] for p in parts}, {"Ridge tiles", under, "Hip iron"}, fixing)
+            for part in parts:
+                self.assertTrue(all(c == 2 for c in edges_of(part["faces"]).values()), f"{fixing}, {part['name']}")
+                self.assertGreater(cr.signed_volume(part["faces"]), 0, f"{fixing}, {part['name']}")
+            self.assertEqual(sum(p["name"] == "Hip iron" for p in parts), 5)
+
+    def test_the_ridge_tile_sits_on_the_slopes_and_reaches_the_verge(self):
+        st = walled()
+        cr.to_plan(st)
+        (run,) = cr.ridge_runs(cr.as_plan(st))
+        tile = next(p for p in cr.ridge_parts(st) if p["name"] == "Ridge tiles")
+        xs = [q[0] for f in tile["faces"] for q in f["outer"]]
+        ys = [q[1] for f in tile["faces"] for q in f["outer"]]
+        self.assertAlmostEqual(min(xs), min(run["a"][0], run["b"][0]), places=3)
+        self.assertAlmostEqual(max(xs), max(run["a"][0], run["b"][0]), places=3)
+        self.assertAlmostEqual(max(ys) - min(ys), cr.DEFAULT_RIDGE["width"], places=3)  # level ridge: its full width on plan
+        z, _ = cr._top_plane(st, st["slopes"][0])
+        edge = [q[2] for f in tile["faces"] for q in f["outer"] if abs(abs(q[1] - run["a"][1]) - 0.125) < 1e-4]
+        self.assertGreaterEqual(min(edge), z((0.0, min(ys))) - 1e-4)  # its edges on the tiles, not in them
+
+    def test_at_a_hipped_end_the_hips_meet_on_the_ridges_line_and_stop_where_it_ends(self):
+        st = walled()
+        cr.to_plan(st)
+        st["ends"] = {k: {"form": "hip"} for k in cr.find_ends(st)}
+        cr.apply_ends(st)
+        plan = cr.as_plan(st)
+        runs = cr.ridge_runs(plan)
+        (ridge,) = [r for r in runs if r["kind"] == "ridge"]
+        y = ridge["a"][1]
+        x0, x1 = sorted((ridge["a"][0], ridge["b"][0]))
+        cuts = cr._run_cuts(plan, runs, cr.DEFAULT_RIDGE["width"])
+        for run, (c0, c1) in zip(runs, cuts):
+            if run["kind"] != "hip":
+                continue
+            faces = cr._run_solid(cr._section_of(st, 0.5)[0][2], (*run["a"], 0.0), *self.frame(run), (c0, c1))
+            pts = [q for f in faces for q in f["outer"]]
+            side = 1 if (run["a"][1] + run["b"][1]) / 2 > y else -1
+            self.assertGreater(min((q[1] - y) * side for q in pts), -1e-6)  # its own side of the ridge's line
+            self.assertTrue(all(q[0] < x0 + 1e-6 for q in pts) or all(q[0] > x1 - 1e-6 for q in pts))  # not past the ridge's end
+
+    def frame(self, run):
+        u = cr._unit((run["b"][0] - run["a"][0], run["b"][1] - run["a"][1], 0.0))
+        return u, cr._cross((0.0, 0.0, 1.0), u), (0.0, 0.0, 1.0)
+
+    def test_it_can_be_left_off(self):
+        st = self.hipped()
+        st["ridge"]["on"] = False
+        self.assertEqual(cr.ridge_parts(st), [])
 
 
 class Plates(unittest.TestCase):

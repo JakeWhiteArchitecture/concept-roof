@@ -31,6 +31,7 @@ Stage 1 built **a gable roof on a rectangle**; stage 2 adds the wall plates and 
 | A wall plate under each structural eaves wall (as Lapin's Structural tick says), on a chosen skin and as wide as it unless set otherwise, stopped at the gable walls and mitred where two eaves meet | "Back to sketch", to reshape the outline (stage 3) |
 | The rafter notch: a third of the rafter zone, a depth or a seat length | A different pitch for a half hip's or a gablet's hip slope |
 | The walls cropped to the roof skin by skin, the plate's skin under the plate | Gutters |
+| Half-round ridge and hip tiles, dry ridge or mortar bedded, a hip iron at each hip's foot | Other ridge profiles (angled, segmental), dry-fix hip rolls and ridge vents |
 | Reopen a Concept Roof to change it; it is rebuilt in place | |
 
 **It needs [Solid Operations](https://github.com/JakeWhiteArchitecture/solid-operations)** (see `requirements.txt`),
@@ -82,6 +83,24 @@ back. The air in the rafter zone is one: the eaves overhang, the gable's barge a
 single solid, with only the insulation's outline drawn inside it.
 
 ![Section through a gable: the insulation over the wall head meets the cavity insulation; the plasterboard mitres into the plaster](docs/gable-wall-head.png)
+
+### Ridge and hip tiles
+
+Half-round tiles (250 mm wide, 15 mm thick, of the top layer's material) run along every ridge and hip in one piece,
+resting on the tiles either side. A **dry ridge** sits on a 50 x 38 mm timber ridge batten held over the apex; a
+**mortar bedded** ridge sits on a mortar bed under each edge, 75 mm in from the edge. A ridge runs out to the verges
+(over a gablet, out to its verge too). At a hipped end the ridge stops where the hips meet, and the two hips are
+mitred on the ridge's line and stop there too: on site a lead saddle or an apex tile covers that joint. Where two
+ridges meet (an L's corner) they are mitred. A hip stops square at its foot, set back so the tile's whole width stays on
+the roof, with a galvanised hip iron under its first tile; a half hip's hips stop plain at the raised eave.
+
+The ridge and hip tiles are an element of their own (an IFC roof covering, ROOFING), with the batten or mortar and the hip
+irons as its parts: they can be scheduled and hidden on their own, and they cut no walls. Turn them off, or change the
+fixing, on the Build-up step.
+
+| A hipped end | A hip's foot |
+|---|---|
+| ![The ridge stops where the hips meet; the hips are mitred on its line](docs/ridge-hipped-end.png) | ![A hip's foot: the tile cut square over the eaves, the dry ridge batten and the hip iron](docs/ridge-hip-foot.png) |
 
 ### Overhangs on the plan
 

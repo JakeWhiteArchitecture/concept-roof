@@ -126,6 +126,11 @@ def main() -> int:
     plate = cr.plate_of(st, "eave_a")
     plates = st["made"]
     assert sorted(plates) == ["eave_a", "eave_b"] and all(nodes[i]["type"] == "IfcMember" for i in plates.values()), plates
+    ridge = st.get("ridge_made")
+    assert ridge and nodes[ridge]["type"] == "IfcCovering", "the ridge tiles should be a roof covering of their own"
+    want = sum(cr.signed_volume(p["faces"]) for p in cr.ridge_parts(st))
+    print(f"ridge tiles: volume {volume(ridge):.4f} m³, expected {want:.4f} m³")
+    assert abs(volume(ridge) - want) < 0.01 * want, "Lapin should take the ridge tiles as closed solids"
     box = bbox(plates["eave_a"])
     print(f"wall plate: on {plate['skin']}, notch {plate['notch'] * 1000:.0f} mm, seat {plate['seat'] * 1000:.0f} mm, box {box}")
     assert abs(box[0][0] - 0.065) < 1e-3 and abs(box[1][0] - (W - 0.065)) < 1e-3, "the plate should stop at the gable walls' inner faces"
