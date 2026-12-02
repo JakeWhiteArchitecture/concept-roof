@@ -142,7 +142,8 @@ def fit_layers(st: dict) -> None:
     old = st["eaves"], st["gable"]
     same = len(old[0]["proj"]) == n
     st["eaves"]["proj"] = old[0]["proj"] if same else [0.05 if i == top and i > st["rafter"] else 0.0 for i in range(n)]
-    st["eaves"]["cut"] = old[0]["cut"] if len(old[0]["cut"]) == n else ["plumb"] * n
+    # the tiles (the top layer, over the rafter zone) cut square to the slope at the eaves, as tiles end; the rest plumb
+    st["eaves"]["cut"] = old[0]["cut"] if len(old[0]["cut"]) == n else ["square" if i == top and i > st["rafter"] else "plumb" for i in range(n)]
     st["gable"]["proj"] = old[1]["proj"] if len(old[1]["proj"]) == n else [0.05 if i == top and i > st["rafter"] else 0.0 for i in range(n)]
 
 

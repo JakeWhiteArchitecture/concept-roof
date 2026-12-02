@@ -679,6 +679,15 @@ class Editing(unittest.TestCase):
         self.assertEqual(st["eaves"]["cut"], ["plumb", "square"])
         self.assertEqual(cr.check(st), [])
 
+    def test_the_tiles_are_cut_square_at_the_eaves_by_default(self):
+        st = settings()
+        self.assertEqual(st["eaves"]["cut"], ["plumb", "square"])  # the rafter zone plumb, the tiling zone square
+        st["layers"].append({"name": "Membrane", "material": "", "thickness": 0.002, "role": ""})
+        st["eaves"]["cut"] = []
+        cr.fit_layers(st)
+        self.assertEqual(st["eaves"]["cut"], ["plumb", "plumb", "square"])  # only the top layer
+        self.assertEqual(cr.check(st), [])
+
     def test_the_default_build_up_has_no_batten_layer(self):
         self.assertEqual([layer["name"] for layer in cr.DEFAULT_LAYERS], ["Rafter zone", "Tiling zone"])
 
@@ -746,6 +755,7 @@ class Plans(unittest.TestCase):
     def test_every_layer_is_one_closed_solid_of_the_right_size(self):
         for name in PLANS:
             st = plan_settings(name)
+            st["eaves"]["cut"] = ["plumb"] * len(st["layers"])  # cut plumb, each layer is its plan area times its plumb depth
             for i in range(len(st["layers"])):
                 faces = cr.plan_layer_faces(st, i)
                 self.assertEqual(cr.open_edges(faces), 0, f"{name}, layer {i}")

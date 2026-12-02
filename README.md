@@ -26,7 +26,7 @@ Stage 1 built **a gable roof on a rectangle**; stage 2 adds the wall plates and 
 | Any plan (L, T, U, Z...): the slopes cut along Lapin's own ridges, hips and valleys, one pitch everywhere | Different pitches on one roof |
 | Each end of the building a gable, a hip, a half hip or a gablet, set in the wizard; a gablet's small gable tile-hung, with a verge like the gables' | A gablet's infill as a full build-up (it is one panel of the tiling material) |
 | Each edge's overhang set by dragging the roof's dashed outline on the plan | |
-| Each layer cut plumb or square to the slope at the eaves | A slimmer build-up in the overhang (stage 3) |
+| Each layer cut plumb or square to the slope at the eaves (the tiles square by default) | A slimmer build-up in the overhang (stage 3) |
 | A flat soffit: the pointed foot of the rafter zone cut off level | Mono-pitch roofs, and a hipped roof on a plain rectangle (stage 3) |
 | A wall plate under each structural eaves wall (as Lapin's Structural tick says), on a chosen skin and as wide as it unless set otherwise, stopped at the gable walls and mitred where two eaves meet | "Back to sketch", to reshape the outline (stage 3) |
 | The rafter notch: a third of the rafter zone, a depth or a seat length | A different pitch for a half hip's or a gablet's hip slope |
