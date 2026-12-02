@@ -89,10 +89,11 @@ single solid, with only the insulation's outline drawn inside it.
 Half-round tiles (250 mm wide, 15 mm thick, of the top layer's material) run along every ridge and hip in one piece,
 resting on the tiles either side. A **dry ridge** sits on a 50 x 38 mm timber ridge batten held over the apex; a
 **mortar bedded** ridge sits on a mortar bed under each edge, 75 mm in from the edge. A ridge runs out to the verges
-(over a gablet, out to its verge too). At a hipped end the ridge stops where the hips meet, and the two hips are
+(over a gablet, out to its verge too), and its open end is closed there: a dry ridge with an end cap, a bedded one
+with mortar. At a hipped end the ridge stops where the hips meet, and the two hips are
 mitred on the ridge's line and stop there too: on site a lead saddle or an apex tile covers that joint. Where two
-ridges meet (an L's corner) they are mitred. A hip stops square at its foot, set back so the tile's whole width stays on
-the roof, with a galvanised hip iron under its first tile; a half hip's hips stop plain at the raised eave.
+ridges meet (an L's corner) they are mitred, and the hip there stops at the edges of their tiles. A hip runs out to its foot, its tiles cut on the line of the eaves each side,
+with a galvanised hip iron under the first tile; a half hip's hips stop plain at the raised eave.
 
 The ridge and hip tiles are an element of their own (an IFC roof covering, ROOFING), with the batten or mortar and the hip
 irons as its parts: they can be scheduled and hidden on their own, and they cut no walls. Turn them off, or change the
@@ -100,7 +101,11 @@ fixing, on the Build-up step.
 
 | A hipped end | A hip's foot |
 |---|---|
-| ![The ridge stops where the hips meet; the hips are mitred on its line](docs/ridge-hipped-end.png) | ![A hip's foot: the tile cut square over the eaves, the dry ridge batten and the hip iron](docs/ridge-hip-foot.png) |
+| ![The ridge stops where the hips meet; the hips are mitred on its line](docs/ridge-hipped-end.png) | ![A hip's foot: the tiles cut on both eaves lines, the hip iron in front](docs/ridge-hip-foot.png) |
+
+| An L's corner | A ridge's end at a verge |
+|---|---|
+| ![The hip stops at the edges of the two mitred ridges' tiles](docs/ridge-l-corner.png) | ![The ridge's end over a gablet's verge, closed with an end cap](docs/ridge-verge-end.png) |
 
 ### Overhangs on the plan
 
