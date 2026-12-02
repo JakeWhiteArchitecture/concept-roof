@@ -68,7 +68,7 @@ DEFAULT_RIDGE = {  # half-round tiles along every ridge and hip, on the top laye
     "apex": "mitre", "tilt": 3.0,  # where hips meet a ridge (mortar bedded): "mitre" three ways, or "over": the ridge's
 }                                  # last tile tipped up "tilt" degrees over the hips' mitre
 RIDGE_APEX = {"mitre": "Three-way mitre", "over": "Ridge over the hips"}
-RIDGE_TILE = 0.300  # a ridge tile's length: the one tipped up over the hips' mitre
+RIDGE_TILE = 0.600  # the length of the ridge's last tile, tipped up over the hips' mitre
 RIDGE_FIXINGS = {"dry": "Dry ridge", "mortar": "Mortar bedded"}
 RIDGE_BATTEN = (0.050, 0.038, 0.010)  # a dry ridge's batten: wide, deep, and how far its bracket holds it over the apex
 MORTAR_BED = 0.075  # how far in from each edge of a ridge tile its mortar bed runs
@@ -2337,19 +2337,25 @@ def _triangles(pts: list) -> list[list[tuple]]:
         return cross(a, b, p) > 0 and cross(b, c, p) > 0 and cross(c, a, p) > 0
     ring, ears = list(corner), []
     guard = 0
+    def fat(a, b, c):  # how far from flat an ear is: the sine of its narrowest corner
+        sides = [math.dist(flat[x], flat[y]) for x, y in ((a, b), (b, c), (c, a))]
+        return cross(a, b, c) / max(max(sides) ** 2, 1e-30)
     while len(ring) > 3 and guard < 10 * n:
         guard += 1
+        best = None  # the fattest ear: a flat one (three corners in a line) is no triangle
         for j in range(len(ring)):
             a, b, c = ring[j - 1], ring[j], ring[(j + 1) % len(ring)]
-            if cross(a, b, c) <= 0:
-                continue  # not convex there
+            f = fat(a, b, c)
+            if f <= 1e-9 or (best and f <= best[0]):
+                continue  # not convex there, flat, or no fatter than the best so far
             if any(inside(q, a, b, c) for q in ring if q not in (a, b, c)):
                 continue
-            ears.append((a, b, c))
-            ring.pop(j)
-            break
-        else:
+            best = (f, j)
+        if best is None:
             return [list(pts)]  # could not cut it: leave the face as it was
+        j = best[1]
+        ears.append((ring[j - 1], ring[j], ring[(j + 1) % len(ring)]))
+        ring.pop(j)
     ears.append(tuple(ring))
 
     def run(i, j):  # the polygon's corners from i to j along its outline, both ends included
@@ -2666,7 +2672,7 @@ def _mortar_beds(st: dict, m: float, h0: float) -> list[tuple[list, list]]:
     return out
 
 
-def _clip_half(poly: list, g) -> list[list]:
+def _clip_half(poly: list, g, corners: list | None = None) -> list[list]:
     """The parts of a simple polygon (v, w) where the affine g(point) >= 0, each a simple polygon: where the line
     g = 0 crosses the polygon more than twice (across both legs of a half-round tile) there is more than one. A cut
     within 0.1 mm of a corner is put at the corner (no sliver faces)."""
@@ -2712,11 +2718,11 @@ def _clip_half(poly: list, g) -> list[list]:
             i = partner.get(j, j)
             if i == start or i in used or len(piece) > 4 * n:
                 break
-        corners = list(poly)
         tidy = []
         for x in piece:
-            near = min(corners, key=lambda c: math.dist(c, x))
-            x = near if math.dist(near, x) < 1e-4 else x
+            if corners:  # snapped to one of `corners` within 0.1 mm
+                near = min(corners, key=lambda c: math.dist(c, x))
+                x = near if math.dist(near, x) < 1e-4 else x
             if not tidy or x != tidy[-1]:
                 tidy.append(x)
         while len(tidy) > 1 and tidy[0] == tidy[-1]:
@@ -2749,7 +2755,13 @@ def _run_solid(points: list, origin, u, v, w, ends) -> list[dict] | None:
     sign = [-1.0 if ends[0]["union"] else 1.0, 1.0 if ends[1]["union"] else -1.0]  # the chosen plane is the one with the most sign * distance
     pool: list = []
 
-    def snap(x):
+    corners = list(pts)
+
+    def snap(x):  # one point for points within 1e-9 of each other; within 0.1 mm of a corner of the section, that corner
+        for c in corners:
+            if math.dist(c, x) < 1e-4:
+                x = c
+                break
         for y in pool:
             if abs(x[0] - y[0]) < 1e-9 and abs(x[1] - y[1]) < 1e-9:
                 return y
@@ -2757,15 +2769,28 @@ def _run_solid(points: list, origin, u, v, w, ends) -> list[dict] | None:
         return x
     for x in pts:
         snap(x)  # the section's own corners first: a cut put at a corner takes the corner itself
-    pieces = []  # per end: the parts of the section that stop on each of its planes, with the plane
-    for e in (0, 1):
-        row = []
+    def split(e):  # each plane's part of the section, as polygons
+        out = []
         for k, ck in enumerate(coef[e]):
             polys = [list(pts)]
             for j, cj in enumerate(coef[e]):
                 if j != k:
                     polys = [q for poly in polys for q in
                              _clip_half(poly, lambda x, ck=ck, cj=cj, sg=sign[e]: sg * (dist(ck, x) - dist(cj, x)))]
+            out.append(polys)
+        return out
+    pieces = []  # per end: the parts of the section that stop on each of its planes
+    for e in (0, 1):
+        parts = split(e)
+        while len(coef[e]) > 1:  # a plane deciding under a square millimetre of the section is left out
+            areas = [sum(abs(_area2(q)) / 2 for q in polys) for polys in parts]
+            k = min(range(len(areas)), key=lambda i: areas[i])
+            if areas[k] >= 1e-6:
+                break
+            coef[e] = coef[e][:k] + coef[e][k + 1:]
+            parts = split(e)
+        row = []
+        for polys in parts:
             for poly in polys:
                 poly = [snap(x) for x in poly]
                 poly = [x for i, x in enumerate(poly) if x is not poly[i - 1]]

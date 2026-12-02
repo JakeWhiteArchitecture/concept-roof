@@ -475,6 +475,8 @@ class Ridge(unittest.TestCase):
                 # it runs on half its width past the hips' meeting, covering their mitre
                 reach = max(c["t"][0] * (q[0] - node[0]) + c["t"][1] * (q[1] - node[1]) for f in tile["faces"] for q in f["outer"])
                 self.assertAlmostEqual(reach, half, places=3)
+                length = max(cr._dot(tuple(q[i] - c["hinge"][i] for i in range(3)), c["tp"]) for f in tile["faces"] for q in f["outer"])
+                self.assertAlmostEqual(length, cr.RIDGE_TILE, delta=0.01)  # 600 mm from its hinge to its end
 
     def test_the_tipped_tile_angle_is_checked(self):
         st = self.over()
