@@ -94,9 +94,9 @@ with mortar. Where runs meet (a hipped end, an L's corner, a T) the tiles are **
 through one point over the meeting, so each pair meets edge to edge on the plane between them and no saddle is
 needed. The hips rest on the tiles and the ridge is lifted to meet them (about 30 mm at 40°, on a dry ridge's
 brackets or a deeper bed). A mortar bedded ridge can instead be laid **over the hips**: the hips are mitred
-into each other on the ridge's line, the ridge's last tile, 600 mm long, is tipped up (3° by default) and runs on
-half its width past their meeting to cover the mitre, the mortar under it is thickened to follow, and the hips' top ends are cut
-down to fit under it, as they are on site. Steeper than about 40° a half-round tile cannot rest on its edges, so it
+into each other on the ridge's line, the ridge's last tile, 600 mm long, is tipped up (10° by default, which clears the hip tiles on usual pitches; set lower, their tops are cut down to fit) and runs on
+half its width past their meeting to cover the mitre, the mortar under it is thickened to follow, and the hips run on up under it to the ridge's line,
+their tops cut down to fit under it, as they are on site. Steeper than about 40° a half-round tile cannot rest on its edges, so it
 sits up on the apex with its crown 10 mm clear. A hip runs out to its foot, its tiles cut on the line of the eaves each side,
 with a galvanised hip iron under the first tile; a half hip's hips stop plain at the raised eave.
 
@@ -112,7 +112,7 @@ fixing, on the Build-up step.
 |---|---|
 | ![An L's corner mitred three ways: both ridges and the hip meet in a point](docs/ridge-l-corner.png) | ![The ridge's end over a gablet's verge, closed with an end cap](docs/ridge-verge-end.png) |
 
-A mortar bedded ridge laid over the hips: the last ridge tile, 600 mm long, tipped up 3° over the hips' mitre.
+A mortar bedded ridge laid over the hips: the last ridge tile, 600 mm long, tipped up 10° over the hips' mitre.
 
 ![The last ridge tile tipped up over the two mitred hips, their tops cut down under it](docs/ridge-over-the-hips.png)
 

@@ -65,8 +65,8 @@ OWN_MATERIALS = {
 DEFAULT_RIDGE = {  # half-round tiles along every ridge and hip, on the top layer
     "on": True, "fixing": "dry",  # "dry": on a ridge batten; "mortar": bedded along each edge
     "width": 0.250, "thickness": 0.015, "iron": True,  # a hip iron at the foot of each hip
-    "apex": "mitre", "tilt": 3.0,  # where hips meet a ridge (mortar bedded): "mitre" three ways, or "over": the ridge's
-}                                  # last tile tipped up "tilt" degrees over the hips' mitre
+    "apex": "mitre", "tilt": 10.0,  # where hips meet a ridge (mortar bedded): "mitre" three ways, or "over": the ridge's
+}                                   # last tile tipped up "tilt" degrees over the hips' mitre (about 10 clears them)
 RIDGE_APEX = {"mitre": "Three-way mitre", "over": "Ridge over the hips"}
 RIDGE_TILE = 0.600  # the length of the ridge's last tile, tipped up over the hips' mitre
 RIDGE_FIXINGS = {"dry": "Dry ridge", "mortar": "Mortar bedded"}
@@ -191,7 +191,7 @@ def check(st: dict) -> list[str]:
         problems.append("A layer can run at most 1000 mm past or short of the overhang.")
     ridge = st.get("ridge") or {}
     if ridge.get("on") and ridge.get("fixing") == "mortar" and ridge.get("apex") == "over" \
-            and not 0 <= float(ridge.get("tilt", 3.0)) <= 20:
+            and not 0 <= float(ridge.get("tilt", DEFAULT_RIDGE["tilt"])) <= 20:
         problems.append("The ridge's last tile can be tipped up between 0° and 20°.")
     plate = st["plate"]
     if plate["on"]:
@@ -2924,7 +2924,7 @@ def _cocked_ends(plan: dict, runs: list, frames: list, cuts: list) -> dict:
         apex = (node[0], node[1], f["pa"][2])
         axis = tuple(apex[i] + f["w"][i] * h0 for i in range(3))
         back = RIDGE_TILE - r_out  # the hinge, back from the meeting
-        angle = math.radians(float(ridge.get("tilt", 3.0)))
+        angle = math.radians(float(ridge.get("tilt", DEFAULT_RIDGE["tilt"])))
         tp = tuple(t[i] * math.cos(angle) + f["w"][i] * math.sin(angle) for i in range(3))
         wp = tuple(-t[i] * math.sin(angle) + f["w"][i] * math.cos(angle) for i in range(3))
         hinge = tuple(axis[i] - t[i] * back for i in range(3))
@@ -2942,6 +2942,7 @@ def _cocked_ends(plan: dict, runs: list, frames: list, cuts: list) -> dict:
             if _dot(nk, tuple(ps[0][i] - hinge[i] for i in range(3))) < 0:
                 nk = tuple(-x for x in nk)  # away from the tile's axis: the hips keep the side under it
             under.append((nk, _dot(nk, ps[0])))
+        reach = 0.0  # how far the hips run on under the tipped tile, back from their meeting
         for o, oe in hips:  # each hip only with the faces its far end stands clear under
             fo = frames[o]
             length = math.dist(runs[o]["a"], runs[o]["b"]) / max(math.hypot(fo["u"][0], fo["u"][1]), 1e-9)
@@ -2950,33 +2951,40 @@ def _cocked_ends(plan: dict, runs: list, frames: list, cuts: list) -> dict:
             marks = [tuple(far[i] + fo["w"][i] * (ho + r_out) for i in range(3))] + [
                 tuple(far[i] + fo["v"][i] * side * r_out + fo["w"][i] * ho for i in range(3)) for side in (1, -1)]
             keep = [(n_, off) for n_, off in under if all(_dot(n_, q) < off - 0.01 for q in marks)]
-            cuts[o][oe] = _end(cuts[o][oe]["planes"] + keep)
+            # no longer stopped square where the hips meet: each runs on up under the tipped tile, to the ridge's line
+            # (its mitre with the other hip)
+            stay = [(n_, off) for n_, off in cuts[o][oe]["planes"] if _dot(n_, (-t[0], -t[1], 0.0)) < 0.999]
+            cuts[o][oe] = _end(stay + keep)
+            tile = _run_solid(_section_of(plan, fo["m"])[0][2], fo["pa"], fo["u"], fo["v"], fo["w"], cuts[o])
+            for q in {x for face in tile or [] for x in face["outer"]}:
+                reach = max(reach, -(t[0] * (q[0] - node[0]) + t[1] * (q[1] - node[1])))
         n = _unit(tuple(t[i] + tp[i] for i in range(3)))  # the joint at the hinge: the plane between the two tiles
         cuts[r][e] = _end([(n, _dot(n, hinge))])
         out.setdefault(r, {})[e] = {"t": t, "tp": tp, "wp": wp, "vp": _cross(tp, wp), "hinge": hinge, "h0": h0,
-                                    "apex": apex, "back": back, "angle": angle, "joint": n, "reach": r_out}
+                                    "apex": apex, "back": back, "angle": angle, "joint": n, "reach": r_out,
+                                    "under": min(reach, back - 0.05)}
     return out
 
 
 def _cocked_parts(plan: dict, f: dict, c: dict, part) -> list[dict]:
     """The tipped-up last tile of a ridge over the hips (_cocked_ends: `c`), and the mortar under it, thickened to
-    follow it up from the hinge to the hips' meeting."""
+    follow it up from the hinge to where the hips reach under it."""
     out = []
     t, tp, wp, vp, hinge = c["t"], c["tp"], c["wp"], c["vp"], c["hinge"]
     origin = tuple(hinge[i] - wp[i] * c["h0"] for i in range(3))  # the tipped tile's own apex line, at the hinge
-    tip = tuple(c["apex"][i] + t[i] * c["reach"] for i in range(3))
-    ends = [_end([(tuple(-x for x in c["joint"]), -_dot(c["joint"], hinge))]),
-            _end([((t[0], t[1], 0.0), t[0] * tip[0] + t[1] * tip[1])])]
+    tip = tuple(hinge[i] + tp[i] * RIDGE_TILE for i in range(3))  # the tile's end, square to it, RIDGE_TILE from its hinge
+    ends = [_end([(tuple(-x for x in c["joint"]), -_dot(c["joint"], hinge))]), _end([(tp, _dot(tp, tip))])]
     shell = _run_solid(_section_of(plan, f["m"], c["h0"])[0][2], origin, tp, vp, wp, ends)
     if shell:
         out.append(part("Ridge tiles", "tile", shell))
-    rise = c["back"] * math.tan(c["angle"])
+    stop = -c["under"]  # the mortar runs from the hinge to where the hips reach under the tile
+    rise = (c["back"] + stop) * math.tan(c["angle"])
     z = f["w"]
     for poly, onto in _mortar_beds(plan, f["m"], c["h0"]):
         def at(x, s_, lift):
             return tuple(round(c["apex"][i] + t[i] * s_ + f["v"][i] * x[0] + z[i] * (x[1] + lift), 6) for i in range(3))
         a = [at(x, -c["back"], 0.0) for x in poly]
-        b = [at(x, 0.0, rise if up else 0.0) for x, up in zip(poly, onto)]
+        b = [at(x, stop, rise if up else 0.0) for x, up in zip(poly, onto)]
         k = len(poly)
         faces = [{"outer": a}, {"outer": b[::-1]}]
         for i in range(k):
@@ -3974,7 +3982,7 @@ class Wizard:
             self.choice(apex, RIDGE_APEX[ridge.get("apex", "mitre")], list(RIDGE_APEX.values()),
                         lambda v: self.pick_ridge_apex(next(k for k, t in RIDGE_APEX.items() if t == v)), width=18).pack(side="right")
             if ridge.get("apex", "mitre") == "over":
-                self.entry(apex, f"{float(ridge.get('tilt', 3.0)):g}", lambda v: self.set(ridge, "tilt", v, scale=1.0), width=4).pack(side="right", padx=6)
+                self.entry(apex, f"{float(ridge.get('tilt', DEFAULT_RIDGE['tilt'])):g}", lambda v: self.set(ridge, "tilt", v, scale=1.0), width=4).pack(side="right", padx=6)
                 self.label(apex, "tipped °", quiet=True).pack(side="right")
         self.label(self.form, "The soffit and the notch act on the rafter zone, and the layers under it stop at the wall. "
                    "A material is a name: Lapin makes it if the project has none of that name.",
@@ -4164,7 +4172,7 @@ class Wizard:
             ("Insulation", (f"{(rafter['thickness'] - st['fill']['void']) * 1000:g} mm {st['fill']['material']}, "
                             f"{st['fill']['void'] * 1000:g} mm ventilated void over it") if st["fill"].get("on") else "none"),
             ("Ridge and hips", (lambda r: f"half-round, {RIDGE_FIXINGS[r.get('fixing', 'dry')].lower()}"
-                                + (", ridge over the hips" + f" tipped {float(r.get('tilt', 3.0)):g}°"
+                                + (", ridge over the hips" + f" tipped {float(r.get('tilt', DEFAULT_RIDGE['tilt'])):g}°"
                                    if r.get("fixing") == "mortar" and r.get("apex") == "over" else ", mitred")
                                 + (", hip irons" if r.get("iron") else "") if r.get("on") else "none")(st.get("ridge") or {})),
             ("Soffit", "flat" if st["eaves"]["soffit"] == "flat" else "follows the slope"),

@@ -468,15 +468,30 @@ class Ridge(unittest.TestCase):
         half = st["ridge"]["width"] / 2
         for r, ends in tipped.items():
             for e, c in ends.items():
-                self.assertAlmostEqual(math.degrees(math.asin(c["tp"][2])), 3.0, places=6)  # by the set angle
+                self.assertAlmostEqual(math.degrees(math.asin(c["tp"][2])), cr.DEFAULT_RIDGE["tilt"], places=6)  # by the set angle
                 node = runs[r]["a"] if e == 0 else runs[r]["b"]
                 made = cr._cocked_parts(plan, frames[r], c, lambda name, key, shell: {"name": name, "faces": shell})
                 tile = next(p for p in made if p["name"] == "Ridge tiles")
-                # it runs on half its width past the hips' meeting, covering their mitre
+                # it runs on about half its width past the hips' meeting, covering their mitre
                 reach = max(c["t"][0] * (q[0] - node[0]) + c["t"][1] * (q[1] - node[1]) for f in tile["faces"] for q in f["outer"])
-                self.assertAlmostEqual(reach, half, places=3)
-                length = max(cr._dot(tuple(q[i] - c["hinge"][i] for i in range(3)), c["tp"]) for f in tile["faces"] for q in f["outer"])
-                self.assertAlmostEqual(length, cr.RIDGE_TILE, delta=0.01)  # 600 mm from its hinge to its end
+                self.assertGreater(reach, half * 0.8)
+                along = [cr._dot(tuple(q[i] - c["hinge"][i] for i in range(3)), c["tp"]) for f in tile["faces"] for q in f["outer"]]
+                self.assertAlmostEqual(max(along), cr.RIDGE_TILE, places=4)  # 600 mm from its hinge, its end square to it
+
+    def test_over_the_hips_the_hips_run_on_under_the_tipped_tile(self):
+        st = self.over()
+        plan = cr.as_plan(st)
+        plan["ridge"] = st["ridge"]
+        runs = cr.ridge_runs(plan)
+        frames = [cr._run_frame(plan, run) for run in runs]
+        cuts = cr._run_cuts(plan, runs, st["ridge"]["width"])
+        tipped = cr._cocked_ends(plan, runs, frames, cuts)
+        half = st["ridge"]["width"] / 2
+        for ends in tipped.values():
+            for c in ends.values():
+                # past their meeting, to the ridge's line: about half the width over the sine of 45 degrees
+                self.assertAlmostEqual(c["under"], half * math.sqrt(2), delta=0.02)
+                self.assertLess(c["under"], c["back"])  # and still under the tipped tile
 
     def test_the_tipped_tile_angle_is_checked(self):
         st = self.over()
