@@ -2576,6 +2576,9 @@ def _foot_planes(st: dict, run: dict, end: int) -> list:
 
 
 RIDGE_END = 0.020  # the fill closing a ridge's open end at a verge: mortar, or a dry ridge's end cap
+RIDGE_FACETS = 24  # the flat strips a ridge tile's half circle is made of, as near as the creases let them be even
+RIDGE_FACET_MIN = 0.010  # no strip of a tile's curve narrower: Lapin keeps points to 0.1 mm, which would bend a
+#                          narrower strip past the half degree at which it draws the fold as a line
 
 
 def _tile_centre(st: dict, m: float) -> float:
@@ -2590,15 +2593,14 @@ def _tile_centre(st: dict, m: float) -> float:
     return max(-r_out * m, MORTAR_GAP - r_in)
 
 
-def _end_fill(st: dict, m: float, h0: float | None = None) -> list:
+def _end_fill(st: dict, m: float, h0: float | None = None, angles: list | None = None) -> list:
     """The section of a ridge's end fill at a verge: what is open under the tile, between its underside (the inner
     half circle, then the foot of its wall) and the tiles either side, which fall m from the apex."""
     ridge = st["ridge"]
     r_out = ridge["width"] / 2
     r_in = r_out - ridge["thickness"]
     h0 = _tile_centre(st, m) if h0 is None else h0
-    n = 24
-    under = [(r_in * math.cos(math.pi * k / n), h0 + r_in * math.sin(math.pi * k / n)) for k in range(n, -1, -1)]
+    under = [(r_in * math.cos(t), h0 + r_in * math.sin(t)) for t in reversed(angles or _arc_angles([], r_in))]  # the tile's own
     under = [(-r_out, h0)] + under + [(r_out, h0)]  # left to right
 
     def gap(p):
@@ -2636,19 +2638,83 @@ def _end_fill(st: dict, m: float, h0: float | None = None) -> list:
     return ring
 
 
-def _section_of(st: dict, m: float, h0: float | None = None) -> list[tuple[str, str, list]]:
+def _arc_angles(creases: list, r: float) -> list:
+    """The angles (0 to pi) of the corners of a tile's half circle of radius r: a corner on each crease (where an end's
+    planes meet across the curve, _arc_creases), the strips between them and the tile's two edges as even and as near
+    RIDGE_FACETS to the half circle as they go, so no strip is a sliver. A crease nearer than RIDGE_FACET_MIN to an
+    edge or to another crease takes no corner of its own: _run_solid puts it on the nearest corner."""
+    step = math.pi / RIDGE_FACETS
+    least = 2 * math.asin(min(1.0, RIDGE_FACET_MIN / (2 * r)))
+    keep = []
+    for t in sorted(creases):
+        if least <= t <= math.pi - least and (not keep or t - keep[-1] >= least):
+            keep.append(t)
+    if keep and math.pi - keep[-1] < least:
+        keep.pop()
+    out = [0.0]
+    for a, b in zip([0.0] + keep, keep + [math.pi]):
+        k = max(1, round((b - a) / step))
+        out += [a + (b - a) * i / k for i in range(1, k + 1)]
+    out[-1] = math.pi
+    return out
+
+
+def _end_coefs(ends: list, origin, u, v, w) -> list | None:
+    """Per end, per plane: the distance along u to it from a point (v, w) of the section, as c0 + c1 v + c2 w (None when
+    a plane runs along the run)."""
+    coef = []
+    for e in ends:
+        row = []
+        for n, off in e["planes"]:
+            nu = _dot(n, u)
+            if abs(nu) < 1e-9:
+                return None
+            row.append(((off - _dot(n, origin)) / nu, -_dot(n, v) / nu, -_dot(n, w) / nu))
+        coef.append(row)
+    return coef
+
+
+def _arc_creases(r: float, h0: float, ends: list, origin, u, v, w) -> list:
+    """The angles (0 to pi) at which a half circle of radius r about (0, h0) crosses a line where an end changes from
+    one of its planes to another (a three-way mitre's crease): where _run_solid splits the curve."""
+    coef = _end_coefs(ends, origin, u, v, w)
+    if coef is None:
+        return []
+    out = []
+    for e, row in enumerate(coef):
+        pick = (min if ends[e]["union"] else max) if e == 0 else (max if ends[e]["union"] else min)
+        for k in range(len(row)):
+            for j in range(k + 1, len(row)):
+                a, b, c = (row[k][i] - row[j][i] for i in range(3))  # a + b v + c w = 0 between them
+                big = r * math.hypot(b, c)
+                rhs = -(a + c * h0)
+                if big < 1e-12 or abs(rhs) > big:
+                    continue
+                for t in (math.atan2(c, b) + s_ * math.acos(rhs / big) for s_ in (1, -1)):
+                    t = math.atan2(math.sin(t), math.cos(t))
+                    if not 0.0 < t < math.pi:
+                        continue
+                    x = (r * math.cos(t), h0 + r * math.sin(t))
+                    best = pick(cc[0] + cc[1] * x[0] + cc[2] * x[1] for cc in row)
+                    if all(abs(row[i][0] + row[i][1] * x[0] + row[i][2] * x[1] - best) < 1e-7 for i in (k, j)):
+                        out.append(t)
+    return out
+
+
+def _section_of(st: dict, m: float, h0: float | None = None, arcs: tuple | None = None) -> list[tuple[str, str, list]]:
     """The parts of a run across it, as (name, material key, polygon (v, w)): v across, w up from the apex line, the two
     tile surfaces falling m to each side. A half-round tile, its centre h0 over the apex (_tile_centre unless given),
-    and under it a dry ridge's batten up under its crown, or a mortar bed along each edge."""
+    its outer and inner half circles at `arcs` (two lists of angles, _arc_angles; even unless given), and under it a
+    dry ridge's batten up under its crown, or a mortar bed along each edge."""
     ridge = st["ridge"]
     r_out = ridge["width"] / 2
     r_in = r_out - ridge["thickness"]
     dry = ridge.get("fixing", "dry") == "dry"
     bw, bd, lift = RIDGE_BATTEN
     h0 = _tile_centre(st, m) if h0 is None else h0
-    n = 24
-    outer = [(r_out * math.cos(math.pi * k / n), h0 + r_out * math.sin(math.pi * k / n)) for k in range(n + 1)]
-    inner = [(r_in * math.cos(math.pi * k / n), h0 + r_in * math.sin(math.pi * k / n)) for k in range(n, -1, -1)]
+    a_out, a_in = arcs or (_arc_angles([], r_out), _arc_angles([], r_in))
+    outer = [(r_out * math.cos(t), h0 + r_out * math.sin(t)) for t in a_out]
+    inner = [(r_in * math.cos(t), h0 + r_in * math.sin(t)) for t in reversed(a_in)]
     parts = [("Ridge tiles", "tile", outer + inner)]
     if dry:
         head = h0 + r_in  # the batten up under the tile's crown, on its brackets
@@ -2738,22 +2804,16 @@ def _clip_half(poly: list, g, corners: list | None = None) -> list[list]:
     return out
 
 
-def _run_solid(points: list, origin, u, v, w, ends) -> list[dict] | None:
+def _run_solid(points: list, origin, u, v, w, ends, snap_to: float = 1e-4) -> list[dict] | None:
     """A section (v, w) carried along u between its two ends (_end: planes, the run on the side away from their
     normals), as a closed solid. Each end stops every point of the section at the nearest of its planes (`union`:
     the farthest), so an end of several planes (a hip mitred on the ridge's line, cut on two eaves, a three-way
     mitre) is a cap of a face per plane: the section split where the planes cross it, the pieces meeting inside it
     where three planes meet."""
     pts = anticlockwise(points)
-    coef = []  # per end, per plane: the distance along u to it as c0 + c1 v + c2 w
-    for e in ends:
-        row = []
-        for n, off in e["planes"]:
-            nu = _dot(n, u)
-            if abs(nu) < 1e-9:
-                return None
-            row.append(((off - _dot(n, origin)) / nu, -_dot(n, v) / nu, -_dot(n, w) / nu))
-        coef.append(row)
+    coef = _end_coefs(ends, origin, u, v, w)  # per end, per plane: the distance along u to it as c0 + c1 v + c2 w
+    if coef is None:
+        return None
 
     def dist(c, x):
         return c[0] + c[1] * x[0] + c[2] * x[1]
@@ -2763,11 +2823,10 @@ def _run_solid(points: list, origin, u, v, w, ends) -> list[dict] | None:
 
     corners = list(pts)
 
-    def snap(x):  # one point for points within 1e-9 of each other; within 0.1 mm of a corner of the section, that corner
-        for c in corners:
-            if math.dist(c, x) < 1e-4:
-                x = c
-                break
+    def snap(x):  # one point for points within 1e-9 of each other; within snap_to (0.1 mm) of a corner of the section, the nearest
+        near = min(corners, key=lambda c: math.dist(c, x))
+        if math.dist(near, x) < snap_to:
+            x = near
         for y in pool:
             if abs(x[0] - y[0]) < 1e-9 and abs(x[1] - y[1]) < 1e-9:
                 return y
@@ -3021,6 +3080,13 @@ def ridge_parts(st: dict, colors: dict | None = None) -> list[dict]:
     over = not dry and ridge.get("apex", "mitre") == "over"
     cocked = _cocked_ends(plan, runs, frames, cuts) if over else {}
     centres = _three_way(plan, runs, frames, cuts) if runs and not over else [None] * len(runs)
+    r_out = ridge["width"] / 2
+    r_in = r_out - ridge["thickness"]
+    for r, run in enumerate(runs):
+        if run["foot"] is not None:
+            f = frames[r]
+            h0 = _tile_centre(plan, f["m"]) if centres[r] is None else centres[r]
+            cuts[r][run["foot"]] = _square_foot(cuts[r][run["foot"]], run["foot"], f, h0, r_out)
     out = []
 
     def part(name, key, shell):
@@ -3034,17 +3100,20 @@ def ridge_parts(st: dict, colors: dict | None = None) -> list[dict]:
     for r, (run, (cut0, cut1), f, h0) in enumerate(zip(runs, cuts, frames, centres)):
         pa, u, v, w, m = f["pa"], f["u"], f["v"], f["w"], f["m"]
         tipped = cocked.get(r, {})
-        for name, key, poly in _section_of(plan, m, h0):
+        hc = _tile_centre(plan, m) if h0 is None else h0
+        # the tile's curves with a corner wherever an end's planes cross them, the strips between as even as they go
+        arcs = tuple(_arc_angles(_arc_creases(rr, hc, [cut0, cut1], pa, u, v, w), rr) for rr in (r_out, r_in))
+        for name, key, poly in _section_of(plan, m, h0, arcs):
             # under the tile, the batten or mortar stops at a verge's end fill, or (plumb) at a tipped tile's hinge
             ends = [_inset(c) if key != "tile" and c["verge"] else c for c in (cut0, cut1)]
             for e, c in tipped.items():
                 if key != "tile":
                     at = tuple(c["apex"][i] - c["t"][i] * c["back"] for i in range(3))
                     ends[e] = _end([((c["t"][0], c["t"][1], 0.0), c["t"][0] * at[0] + c["t"][1] * at[1])])
-            shell = _run_solid(poly, pa, u, v, w, ends)
+            shell = _run_solid(poly, pa, u, v, w, ends, RIDGE_FACET_MIN if key == "tile" else 1e-4)
             if shell:
                 out.append(part(name, key, shell))
-        fill = _end_fill(plan, m, h0)
+        fill = _end_fill(plan, m, h0, arcs[1])
         for c in (cut0, cut1):
             if c["verge"] and fill:
                 (n, off), = c["planes"]
@@ -3057,6 +3126,20 @@ def ridge_parts(st: dict, colors: dict | None = None) -> list[dict]:
         if ridge.get("iron") and run["foot"] is not None:
             out += _hip_iron(run, pa, u, v, w, (cut0 if run["foot"] == 0 else cut1)["planes"][0], colors)
     return out
+
+
+def _square_foot(cut: dict, end: int, frame: dict, h0: float, r_out: float) -> dict:
+    """A hip's foot cut square to the hip, on the one plane across it where the tile's two lower edges (on the tiles
+    either side) reach the lines of the eaves (`cut`'s planes): the end closed, on the hip iron."""
+    pa, u, v, w = frame["pa"], frame["u"], frame["v"], frame["w"]
+    coef = _end_coefs([cut], pa, u, v, w)
+    if coef is None:
+        return cut
+    pick = min if end == 1 else max  # the run's start stops at the farthest in of its planes, its end at the nearest
+    reach = [pick(c[0] + c[1] * x + c[2] * h0 for c in coef[0]) for x in (r_out, -r_out)]
+    at = pick(reach)  # both edges within the eaves
+    n = u if end == 1 else tuple(-c for c in u)  # out of the run
+    return _end([(n, _dot(n, tuple(pa[i] + u[i] * at for i in range(3))))])
 
 
 def _inset(c: dict) -> dict:

@@ -97,8 +97,11 @@ brackets or a deeper bed). A mortar bedded ridge can instead be laid **over the 
 into each other on the ridge's line, the ridge's last tile, 600 mm long, is tipped up (10° by default, which clears the hip tiles on usual pitches; set lower, their tops are cut down to fit) and runs on
 half its width past their meeting to cover the mitre, the mortar under it is thickened to follow, and the hips run on up under it to the ridge's line,
 their tops cut down to fit under it, as they are on site. Steeper than about 40° a half-round tile cannot rest on its edges, so it
-sits up on the apex with its crown 10 mm clear. A hip runs out to its foot, its tiles cut on the line of the eaves each side,
-with a galvanised hip iron under the first tile; a half hip's hips stop plain at the raised eave.
+sits up on the apex with its crown 10 mm clear. A hip runs out to its foot, its last tile cut square to the hip where its two edges reach the lines of the eaves,
+with a galvanised hip iron under it; a half hip's hips stop the same way at the raised eave. Each tile's half circle is
+made of flat strips; where a three-way mitre's crease crosses it, the crease takes a corner of the curve and the strips
+are spread evenly either side, none narrower than 10 mm, so Lapin (which keeps points to 0.1 mm) draws no stray fold
+along a hip.
 
 The ridge and hip tiles are in a material of their own, Ridge tile (made in the roof's colour, with no tiling hatch in
 elevation), and an element of their own (an IFC roof covering, ROOFING), with the batten or mortar and the hip
@@ -107,7 +110,7 @@ fixing, on the Build-up step.
 
 | A hipped end | A hip's foot |
 |---|---|
-| ![A hipped end mitred three ways: the ridge and both hips meet in a point](docs/ridge-hipped-end.png) | ![A hip's foot: the tiles cut on both eaves lines, the hip iron in front](docs/ridge-hip-foot.png) |
+| ![A hipped end mitred three ways: the ridge and both hips meet in a point](docs/ridge-hipped-end.png) | ![A hip's foot (before the square cut): the tiles cut on both eaves lines, the hip iron in front](docs/ridge-hip-foot.png) |
 
 | An L's corner | A ridge's end at a verge |
 |---|---|

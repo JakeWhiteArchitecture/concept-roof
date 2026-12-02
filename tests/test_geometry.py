@@ -363,22 +363,56 @@ class Ridge(unittest.TestCase):
             self.assertGreater(min((q[1] - y) * side for q in pts), -1e-6)  # its own side of the ridge's line
             self.assertTrue(all(q[0] < x0 + 1e-6 for q in pts) or all(q[0] > x1 - 1e-6 for q in pts))  # not past the ridge's end
 
-    def test_a_hips_tiles_run_out_to_the_line_of_the_eaves(self):
+    def test_no_strip_of_a_tiles_curve_is_a_sliver(self):
+        # where a three-way mitre's crease crosses the curve it takes a corner, the strips spread evenly round it:
+        # none narrower than Lapin can keep flat (it rounds to 0.1 mm)
+        for form in ("hip", "half"):
+            for pitch in (30.0, 35.0, 40.0, 45.0):
+                st = self.over("rectangle", form, pitch)
+                st["ridge"] = dict(cr.DEFAULT_RIDGE)
+                for part in cr.ridge_parts(st):
+                    if part["name"] != "Ridge tiles":
+                        continue
+                    for f in part["faces"]:
+                        p = f["outer"]
+                        if len(p) == 4 and math.dist(p[1], p[2]) > 0.3:  # a strip along the run
+                            self.assertGreater(min(math.dist(p[0], p[1]), math.dist(p[2], p[3])), cr.RIDGE_FACET_MIN,
+                                               f"{form} at {pitch}")
+
+    def test_the_curve_takes_a_corner_at_each_crease_and_none_near_an_edge(self):
+        r = 0.125
+        even = cr._arc_angles([], r)
+        self.assertEqual(len(even), cr.RIDGE_FACETS + 1)
+        angles = cr._arc_angles([1.0], r)
+        self.assertIn(1.0, angles)
+        steps = [b - a for a, b in zip(angles, angles[1:])]
+        least = 2 * math.asin(cr.RIDGE_FACET_MIN / (2 * r))
+        self.assertGreater(min(steps), least)
+        self.assertEqual(cr._arc_angles([least / 2], r), even)                # too near the edge: no corner of its own
+        self.assertEqual(len(cr._arc_angles([1.0, 1.0 + least / 2], r)), len(angles))  # too near another crease
+
+    def test_a_hips_foot_is_cut_square_where_its_edges_reach_the_eaves(self):
         st = self.hipped()
         plan = cr.as_plan(st)
         runs = cr.ridge_runs(plan)
-        cuts = cr._run_cuts(plan, runs, cr.DEFAULT_RIDGE["width"])
+        cuts = cr._run_cuts(plan, runs, cr.DEFAULT_RIDGE["width"])  # the eaves lines
         parts = iter(p for p in cr.ridge_parts(st) if p["name"] == "Ridge tiles")
         for run, ends, tile in zip(runs, cuts, parts):  # a free end: the same whatever the fixing
             if run["foot"] is None:
                 continue
-            planes = ends[run["foot"]]["planes"]
-            foot = run["a"] if run["foot"] == 0 else run["b"]
+            u = cr._run_frame(plan, run)["u"]
+            out = u if run["foot"] == 1 else tuple(-c for c in u)
             pts = [q for f in tile["faces"] for q in f["outer"]]
-            self.assertEqual(len(planes), 2)  # cut on both eaves lines
-            for n, off in planes:
-                self.assertLess(max(n[0] * q[0] + n[1] * q[1] for q in pts), off + 1e-6)  # nothing past the eaves
-            self.assertLess(min(math.dist(q[:2], foot) for q in pts), 1e-3)  # out to the corner
+            far = max(cr._dot(out, q) for q in pts)
+            end = [q for q in pts if cr._dot(out, q) > far - 1e-5]
+            self.assertGreater(len(end), 20)  # the whole end on one plane square to the hip: the half circle's corners
+            planes = ends[run["foot"]]["planes"]
+            self.assertEqual(len(planes), 2)
+            gaps = [min(off - (n[0] * q[0] + n[1] * q[1]) for q in pts) for n, off in planes]
+            # the edges stop on the eaves lines; square to the hip, the curve leans out over them a little, as the
+            # first hip tile does over the corner
+            self.assertGreater(min(gaps), -0.015)
+            self.assertLess(max(gaps), 0.02)
 
     def test_at_an_ls_corner_the_hip_stops_at_the_ridges_tiles(self):
         st = self.hipped("mortar")
