@@ -320,11 +320,12 @@ class Ridge(unittest.TestCase):
         self.assertEqual(sum(1 for p in at if math.dist(p, (7.0, 3.0)) < 1e-6), 3)  # the T's three ridges meet at its stem
 
     def test_both_fixings_build_closed_solids_resting_on_the_tiles(self):
-        for fixing, under, end in (("dry", "Ridge batten", "Ridge end cap"), ("mortar", "Ridge mortar", "Ridge end")):
+        for fixing, under, end in (("dry", "Ridge batten", "Ridge end cap"), ("mortar", "Ridge mortar", None)):
             st = self.hipped(fixing)
             parts = cr.ridge_parts(st)
-            self.assertEqual({p["name"] for p in parts}, {"Ridge tiles", under, "Hip iron", end}, fixing)
-            self.assertEqual(sum(p["name"] == end for p in parts), 5, fixing)  # each hip's foot closed
+            self.assertEqual({p["name"] for p in parts}, {"Ridge tiles", under, "Hip iron"} | ({end} if end else set()), fixing)
+            if end:  # each dry hip's foot closed with an end cap; a bedded one's mortar runs out to its end
+                self.assertEqual(sum(p["name"] == end for p in parts), 5, fixing)
             for part in parts:
                 self.assertTrue(all(c == 2 for c in edges_of(part["faces"]).values()), f"{fixing}, {part['name']}")
                 self.assertGreater(cr.signed_volume(part["faces"]), 0, f"{fixing}, {part['name']}")
@@ -415,37 +416,39 @@ class Ridge(unittest.TestCase):
             self.assertGreater(min(gaps), -0.015)
             self.assertLess(max(gaps), 0.02)
 
-    def test_a_bedded_hips_foot_is_raked_from_the_eaves_to_its_crown_over_the_corner_and_is_closed(self):
+    def test_a_bedded_hip_runs_on_to_be_cut_off_flush_with_the_tiles_square_cut_eaves(self):
         st = self.hipped("mortar")
+        self.assertEqual(st["eaves"]["cut"][-1], "square")
         plan = cr.as_plan(st)
         runs = cr.ridge_runs(plan)
-        cuts = cr._run_cuts(plan, runs, cr.DEFAULT_RIDGE["width"])  # the eaves lines
         parts = cr.ridge_parts(st)
         tiles = iter(p for p in parts if p["name"] == "Ridge tiles")
         irons = iter(p for p in parts if p["name"] == "Hip iron")
-        for run, ends, tile in zip(runs, cuts, tiles):
+        feet = [r for r in runs if r["foot"] is not None]
+        self.assertEqual(len(feet), 5)
+        for run, tile in zip(runs, tiles):
             if run["foot"] is None:
                 continue
             iron = next(irons)
-            f = cr._run_frame(plan, run)
-            u, w = f["u"], f["w"]
-            out = u if run["foot"] == 1 else tuple(-c for c in u)
+            planes = cr._foot_planes(plan, run, run["foot"], square=True)
+            self.assertEqual(len(planes), 2)
+            for n, off in planes:
+                self.assertLess(abs(n[2]), 0.99)
+                self.assertLess(n[2], -0.1)  # square to the slope: leaning back under, as the tiles' own eaves face
             pts = [q for fc in tile["faces"] for q in fc["outer"]]
+            for n, off in planes:  # nothing past either face, and the tile cut on each, flush with the tiles
+                over = [cr._dot(n, q) - off for q in pts]
+                self.assertLess(max(over), 1e-4)
+                self.assertGreater(sum(1 for x in over if x > -1e-4), 4)
+            f = cr._run_frame(plan, run)
+            out = f["u"] if run["foot"] == 1 else tuple(-c for c in f["u"])
             far = max(cr._dot(out, q) for q in pts)
-            crown = max((q for q in pts if cr._dot(out, q) > far - 1e-4), key=lambda q: cr._dot(w, q))
-            self.assertGreater(cr._dot(w, crown), max(cr._dot(w, q) for q in pts) - 1e-3)  # it runs farthest at its crown
-            planes = ends[run["foot"]]["planes"]
-            gaps = [min(off - (n[0] * q[0] + n[1] * q[1]) for q in pts) for n, off in planes]
-            # its lower edges and crown on the eaves lines; the smooth curve between leans out over them, as a hip
-            # tile does over the corner (only a pointed crown could keep within them)
-            self.assertGreater(min(gaps), -0.045)
-            self.assertLess(max(gaps), 0.002)
-            low = min(cr._dot(out, q) for q in pts if cr._dot(w, q) < min(cr._dot(w, p) for p in pts) + 1e-3
-                      and cr._dot(out, q) > far - 0.3)
-            self.assertGreater(far - low, 0.05)  # raked: its lower edges well back from its crown
-            # the iron's scroll in front of the end, clear of the tile
-            self.assertGreater(max(cr._dot(out, q) for fc in iron["faces"] for q in fc["outer"]), far)
-        self.assertEqual(sum(p["name"] == "Ridge end" for p in parts), 5)  # each end filled with mortar
+            self.assertGreater(max(cr._dot(out, q) for fc in iron["faces"] for q in fc["outer"]), far)  # the scroll in front
+        mortar = [p for p in parts if p["name"] == "Ridge mortar"]
+        for run in feet:  # the bed out to the faces too, no end fill
+            planes = cr._foot_planes(plan, run, run["foot"], square=True)
+            for n, off in planes:
+                self.assertTrue(any(abs(cr._dot(n, q) - off) < 1e-4 for p in mortar for fc in p["faces"] for q in fc["outer"]))
 
     def test_a_bedded_ridge_is_solid_under_its_tiles_unless_bedded_along_the_edges(self):
         st = self.hipped("mortar")

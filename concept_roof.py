@@ -2556,13 +2556,14 @@ def _run_cuts(st: dict, runs: list[dict], width: float) -> list[list[dict]]:
     return cuts
 
 
-def _foot_planes(st: dict, run: dict, end: int) -> list:
+def _foot_planes(st: dict, run: dict, end: int, square: bool = False) -> list:
     """The planes a hip's tiles stop on at its foot: plumb over the line of the eaves, each slope's own (the edges of
-    the top layer's top that leave the foot other than up the hip), each normal pointing out of the run."""
+    the top layer's top that leave the foot other than up the hip), each normal pointing out of the run. `square`:
+    instead square to each slope, the face of a top layer cut square at its eaves (through the same edge of its top)."""
     foot = run["a"] if end == 0 else run["b"]
     other = run["b"] if end == 0 else run["a"]
     up = _unit((other[0] - foot[0], other[1] - foot[1]))
-    planes = []
+    planes, flat = [], []  # the planes, and each one's normal in plan
     for slope in run["slopes"]:
         for region in _top_regions(st, slope):
             for k in range(len(region)):
@@ -2573,8 +2574,17 @@ def _foot_planes(st: dict, run: dict, end: int) -> list:
                     if abs(e[0] * up[0] + e[1] * up[1]) > 0.999 or math.dist(q, foot) < 1e-6:
                         continue  # along the hip
                     n = (-e[1], e[0]) if -e[1] * up[0] + e[0] * up[1] < 0 else (e[1], -e[0])
-                    if not any(abs(n[0] * p[0][0] + n[1] * p[0][1] - 1) < 1e-6 for p in planes):
+                    if any(abs(n[0] * p[0][0] + n[1] * p[0][1] - 1) < 1e-6 for p in planes) or \
+                            any(abs(n[0] * h[0] + n[1] * h[1] - 1) < 1e-6 for h in flat):
+                        continue
+                    flat.append(n)
+                    if not square:
                         planes.append(((n[0], n[1], 0.0), n[0] * foot[0] + n[1] * foot[1]))
+                        continue
+                    z, up3 = _top_plane(st, slope)
+                    s3 = _unit(_cross((e[0], e[1], 0.0), up3))  # in the slope, across the line of the eaves
+                    s3 = s3 if s3[0] * n[0] + s3[1] * n[1] > 0 else tuple(-c for c in s3)  # out, and so down it
+                    planes.append((s3, _dot(s3, (foot[0], foot[1], z(foot)))))
     return planes[:2]
 
 
@@ -3094,7 +3104,12 @@ def ridge_parts(st: dict, colors: dict | None = None) -> list[dict]:
         if run["foot"] is not None:
             f = frames[r]
             h0 = _tile_centre(plan, f["m"]) if centres[r] is None else centres[r]
-            cuts[r][run["foot"]] = _square_foot(cuts[r][run["foot"]], run["foot"], f, h0, r_out, bedded=not dry)
+            if dry:
+                cuts[r][run["foot"]] = _square_foot(cuts[r][run["foot"]], run["foot"], f, h0, r_out)
+            else:  # a bedded hip, tile and mortar, cut off flush with the tiles' own eaves, each side's
+                square = (plan.get("eaves") or {}).get("cut", ["plumb"])[-1] == "square"
+                planes = _foot_planes(plan, run, run["foot"], square)
+                cuts[r][run["foot"]] = _end(planes) if planes else cuts[r][run["foot"]]
     out = []
 
     def part(name, key, shell):
@@ -3132,35 +3147,22 @@ def ridge_parts(st: dict, colors: dict | None = None) -> list[dict]:
         for c in tipped.values():
             out += _cocked_parts(plan, f, c, part)
         if ridge.get("iron") and run["foot"] is not None:
-            out += _hip_iron(run, pa, u, v, w, (cut0 if run["foot"] == 0 else cut1)["planes"][0], colors)
+            out += _hip_iron(run, pa, u, v, w, (cut0 if run["foot"] == 0 else cut1)["planes"], colors)
     return out
 
 
-def _square_foot(cut: dict, end: int, frame: dict, h0: float, r_out: float, bedded: bool = False) -> dict:
-    """A hip's foot, on the hip iron. A dry hip's is cut square to the hip where the tile's two lower edges (on the
-    tiles either side) reach the lines of the eaves (`cut`'s planes). A bedded hip's is raked: one plane from where
-    its lower edges reach the eaves (the leading edge of the tiles) to its crown over the eaves corner, so the cut
-    edge sweeps up over the curve in one smooth line, the crown running on down the hip. Either end is closed as a
-    verge's is (a dry ridge's end cap, or mortar), the batten or bed stopping behind it."""
+def _square_foot(cut: dict, end: int, frame: dict, h0: float, r_out: float) -> dict:
+    """A dry hip's foot, on the hip iron: cut square to the hip where the tile's two lower edges (on the tiles either
+    side) reach the lines of the eaves (`cut`'s planes), and closed as a verge's is, with an end cap, the batten
+    stopping behind it. (A bedded hip's runs on, flush with the tiles' eaves: ridge_parts.)"""
     pa, u, v, w = frame["pa"], frame["u"], frame["v"], frame["w"]
     coef = _end_coefs([cut], pa, u, v, w)
     if coef is None:
         return cut
     pick = min if end == 1 else max  # the run's start stops at the farthest in of its planes, its end at the nearest
-
-    def reach(x, y):  # how far along the run the point (x, y) of the section meets the eaves
-        return pick(c[0] + c[1] * x + c[2] * y for c in coef[0])
-    sign = 1.0 if end == 1 else -1.0  # out of the run
-    if bedded:  # s = a + b v + c w through the two lower edges and the crown
-        s1, s2, s3 = reach(r_out, h0), reach(-r_out, h0), reach(0.0, h0 + r_out)
-        b, c = (s1 - s2) / (2 * r_out), (s3 - (s1 + s2) / 2) / r_out
-        a = (s1 + s2) / 2 - c * h0
-    else:
-        a, b, c = pick(reach(r_out, h0), reach(-r_out, h0)), 0.0, 0.0  # both edges within the eaves
-    n = tuple(sign * (u[i] - b * v[i] - c * w[i]) for i in range(3))
-    k = math.sqrt(_dot(n, n))
-    n = tuple(x / k for x in n)
-    return _end([(n, _dot(n, tuple(pa[i] + u[i] * a for i in range(3))))], verge=True)
+    at = pick(pick(c[0] + c[1] * x + c[2] * h0 for c in coef[0]) for x in (r_out, -r_out))  # both edges within the eaves
+    n = u if end == 1 else tuple(-c for c in u)  # out of the run
+    return _end([(n, _dot(n, tuple(pa[i] + u[i] * at for i in range(3))))], verge=True)
 
 
 def _inset(c: dict) -> dict:
@@ -3195,16 +3197,16 @@ def _scroll(t: float = 0.006, rise: float = 0.034, r0: float = 0.013, r1: float 
     return left + right[::-1]
 
 
-def _hip_iron(run: dict, origin, u, v, w, cut, colors: dict) -> list[dict]:
+def _hip_iron(run: dict, origin, u, v, w, planes: list, colors: dict) -> list[dict]:
     """A hip iron at a hip's foot: a 40 x 6 mm bar on the hip, under the first tile, its end turned up in front of the
-    tile's end and rolled into a scroll (_scroll), standing clear of the end however it is raked."""
-    n, off = cut
-    nu = _dot(n, u)
-    if abs(nu) < 1e-9:
+    tile's end (`planes`, the foot's) and rolled into a scroll (_scroll), clear of the end however it leans."""
+    if any(abs(_dot(n, u)) < 1e-9 for n, _ in planes):
         return []
     sec = _scroll()  # (up the hip, up)
     top = max(h for _, h in sec)
-    face = [(off - _dot(n, tuple(origin[c] + w[c] * h for c in range(3)))) / nu for h in (0.0, top)]  # the end, low and high
+    pick = min if run["foot"] == 1 else max  # on the hip's line, the end stops at the nearest of its planes
+    face = [pick((off - _dot(n, tuple(origin[c] + w[c] * h for c in range(3)))) / _dot(n, u) for n, off in planes)
+            for h in (0.0, top)]  # the end, low and high
     s_foot = max(face) if run["foot"] == 1 else min(face)  # its upturn in front of the end all the way up
     base = tuple(origin[c] + u[c] * s_foot for c in range(3))
     along = u if run["foot"] == 0 else tuple(-c for c in u)  # up the hip: a run's foot is its start or its end
