@@ -1,0 +1,219 @@
+From f929db07a167c2a6bc8b095714590e340417ff06 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 2 Dec 2026 15:37:42 +0000
+Subject: [PATCH 2/2] fix(drawing): a roof's thin edges take no surface hatch
+
+In elevations and sections a roof's tiling pattern is seen on its slopes,
+not on its edges: the faces of an IfcRoof are joined into flats
+(neighbouring faces in one plane, edge to edge, so a body given as
+triangles has a slope as one), and a flat narrower than 250 mm (its area
+over the diagonal of its box) is an edge and takes no surface hatch
+(SurfaceHatches.EdgeFaces). A tiling layer's eaves and verges, a few
+centimetres wide however long, are left plain; its slopes, a half hip's
+small one too, and an upright tile-hung panel keep their hatch.
+
+Tests: RoofEdgeHatchTests (plates at 15, 40 and 60 degrees as polygons and
+as triangles, a slope raised 40 ways, a tile-hung panel, a small slope).
+The facade reference detail's elevation loses the 32 strokes on its
+roof's eaves edge (MaterialGraphicsReference.snap.txt).
+---
+ .../Platform/Lapin.Platform/SurfaceHatches.cs | 65 ++++++++++++++-
+ .../MaterialGraphicsReference.snap.txt        |  6 +-
+ .../Lapin.Engine.Tests/RoofEdgeHatchTests.cs  | 83 +++++++++++++++++++
+ 3 files changed, 150 insertions(+), 4 deletions(-)
+ create mode 100644 engine/tests/Lapin.Engine.Tests/RoofEdgeHatchTests.cs
+
+diff --git a/engine/src/Platform/Lapin.Platform/SurfaceHatches.cs b/engine/src/Platform/Lapin.Platform/SurfaceHatches.cs
+index c91b484..4babf98 100644
+--- a/engine/src/Platform/Lapin.Platform/SurfaceHatches.cs
++++ b/engine/src/Platform/Lapin.Platform/SurfaceHatches.cs
+@@ -180,6 +180,59 @@ public static class SurfaceHatches
+             .Select(kv => kv.Value).ToList();
+     }
+ 
++    /// <summary>How narrow a flat of a roof's faces may be and still be an edge, not a surface: its area over its span (m).</summary>
++    public const double EdgeWidth = 0.25;
++
++    /// <summary>
++    /// Which faces of a roof part are its edges, not its surfaces: its faces joined into flats (neighbours in one plane, edge to
++    /// edge: a body given as triangles has a slope as many), and the flats narrower than <see cref="EdgeWidth"/> (their area over
++    /// the diagonal of their box). A tiling layer's eaves and verges are a few centimetres wide whatever their length; its slopes,
++    /// however small a half hip's, and an upright panel (a tile-hung gable) are surfaces. By face index.
++    /// </summary>
++    public static bool[] EdgeFaces(Solid s)
++    {
++        var (w, _) = HiddenLines.Welded(s);
++        var topo = Topology.Build(w);
++        var n = w.Faces.Length;
++        var parent = new int[n];
++        for (var i = 0; i < n; i++) parent[i] = i;
++        int Find(int x)
++        {
++            while (parent[x] != x) { parent[x] = parent[parent[x]]; x = parent[x]; }
++            return x;
++        }
++        foreach (var (_, uses) in topo.ByEdge)
++        {
++            if (uses.Count != 2) continue;
++            int fa = topo.HalfEdges[uses[0]].Face, fb = topo.HalfEdges[uses[1]].Face;
++            if (fa == fb || Vec3.Dot(w.Faces[fa].Normal.Normalized(), w.Faces[fb].Normal.Normalized()) <= 0.99996) continue;
++            int ra = Find(fa), rb = Find(fb);
++            if (ra != rb) parent[ra] = rb;
++        }
++        var flats = new Dictionary<int, (double Area, Vec3 Min, Vec3 Max)>();
++        for (var i = 0; i < n; i++)
++        {
++            var f = w.Faces[i];
++            if (f.Outer.Length < 3) continue;
++            var pts = f.Outer.Select(k => w.Vertices[k]).ToArray();
++            var newell = new Vec3(0, 0, 0);
++            for (var k = 0; k < pts.Length; k++) newell += Vec3.Cross(pts[k], pts[(k + 1) % pts.Length]);
++            var r = Find(i);
++            var (area, lo, hi) = flats.TryGetValue(r, out var g) ? g : (0, pts[0], pts[0]);
++            foreach (var p in pts)
++            {
++                lo = new Vec3(Math.Min(lo.X, p.X), Math.Min(lo.Y, p.Y), Math.Min(lo.Z, p.Z));
++                hi = new Vec3(Math.Max(hi.X, p.X), Math.Max(hi.Y, p.Y), Math.Max(hi.Z, p.Z));
++            }
++            flats[r] = (area + newell.Length / 2, lo, hi);
++        }
++        var edge = new bool[n];
++        for (var i = 0; i < n; i++)
++            if (flats.TryGetValue(Find(i), out var g) && (g.Max - g.Min).Length is var span && span > 1e-9)
++                edge[i] = g.Area / span < EdgeWidth;
++        return edge;
++    }
++
+     static void Hatch(IModelView m, string cacheKey, Piece piece, IReadOnlyList<DrawPart> parts, ResolvedMaterial?[] graphics, bool joins,
+         Pens.Options options, Dictionary<string, string?> seamKeys, Dictionary<string, Pen> pens, ref int left, bool floors = false, bool fills = false)
+     {
+@@ -193,7 +246,17 @@ public static class SurfaceHatches
+             var spec = piece.Spec;
+             var faces = piece.Scene();
+             var cache = CacheOf(cacheKey).For(faces);
+-            var visible = faces.VisibleAll(s => graphics[s.Face.Owner] != null, cache);
++            // A roof's thin edges (its layers' eaves and verges) take no hatch: its tiling is seen on its slopes (EdgeFaces).
++            var roofs = parts.Select(p => p.Class == IfcClass.Roof).ToArray();
++            var edges = new Dictionary<Solid, bool[]>(ReferenceEqualityComparer.Instance);
++            bool Edge(ViewFaces.Seen v)
++            {
++                if (!roofs[v.Face.Owner] || v.Face.Solid is not { } so) return false;
++                bool[]? e;
++                lock (edges) if (!edges.TryGetValue(so, out e)) edges[so] = e = EdgeFaces(so);
++                return v.Face.Index >= 0 && v.Face.Index < e.Length && e[v.Face.Index];
++            }
++            var visible = faces.VisibleAll(s => graphics[s.Face.Owner] != null && !Edge(s), cache);
+             if (visible.Count == 0) return;
+             var window = WindowOf(spec);
+             // Laid at its station: a developed section's piece moves along x.
+diff --git a/engine/tests/Lapin.Engine.Tests/MaterialGraphicsReference.snap.txt b/engine/tests/Lapin.Engine.Tests/MaterialGraphicsReference.snap.txt
+index a6df0d7..00893ea 100644
+--- a/engine/tests/Lapin.Engine.Tests/MaterialGraphicsReference.snap.txt
++++ b/engine/tests/Lapin.Engine.Tests/MaterialGraphicsReference.snap.txt
+@@ -135,11 +135,11 @@ roof/section 1:100
+   CUT #000000 0.5 - - s=135 len=24.26 loops=0
+   CUT #000000 0.25 - - s=5 len=0.38 loops=0
+ facade/elevation 1:20
+-  SURFACE-HATCH #000000 0.13 - - s=984 len=323.52 loops=0
++  SURFACE-HATCH #000000 0.13 - - s=952 len=321.77 loops=0
+   SEEN #000000 0.25 - - s=131 len=116.69 loops=0
+ facade/elevation 1:50
+-  SURFACE-HATCH #000000 0.13 - - s=984 len=323.52 loops=0
++  SURFACE-HATCH #000000 0.13 - - s=952 len=321.77 loops=0
+   SEEN #000000 0.25 - - s=131 len=116.69 loops=0
+ facade/elevation 1:100
+-  SURFACE-HATCH #000000 0.13 - - s=984 len=323.52 loops=0
++  SURFACE-HATCH #000000 0.13 - - s=952 len=321.77 loops=0
+   SEEN #000000 0.25 - - s=131 len=116.69 loops=0
+diff --git a/engine/tests/Lapin.Engine.Tests/RoofEdgeHatchTests.cs b/engine/tests/Lapin.Engine.Tests/RoofEdgeHatchTests.cs
+new file mode 100644
+index 0000000..48dfea7
+--- /dev/null
++++ b/engine/tests/Lapin.Engine.Tests/RoofEdgeHatchTests.cs
+@@ -0,0 +1,83 @@
++using Lapin.Geometry;
++using Lapin.Platform;
++
++namespace Lapin.Engine.Tests;
++
++/// <summary>
++/// A roof's surface hatch on its surfaces only: the flats of a roof part (neighbouring faces in one plane) narrower than
++/// <see cref="SurfaceHatches.EdgeWidth"/>, a tiling layer's eaves and verges, a few centimetres wide however long, take no
++/// hatch in elevations and sections; its slopes, and an upright panel (a tile-hung gable), do, whether the body came as
++/// polygons or as triangles, wherever it stands.
++/// </summary>
++public class RoofEdgeHatchTests
++{
++    /// <summary>A plate <paramref name="t"/> thick, 3 m up a <paramref name="pitch"/>° slope and 4 m along it, raised by <paramref name="z"/>.</summary>
++    static Solid Plate(double pitch, double t, double z = 0)
++    {
++        var a = pitch * Math.PI / 180;
++        double c = Math.Cos(a), s = Math.Sin(a);
++        var ring = new List<Vec3> { new(0, 0, z), new(0, 3 * c, z + 3 * s), new(0, 3 * c - t * s, z + 3 * s + t * c), new(0, -t * s, z + t * c) };
++        return Prism.Extrude(ring, null, new Vec3(4, 0, 0))!;
++    }
++
++    /// <summary>Every face of more than three corners as a fan of triangles, each with its own corners (as a mesh comes).</summary>
++    static Solid Triangulated(Solid s)
++    {
++        var verts = new List<Vec3>();
++        var faces = new List<Face>();
++        foreach (var f in s.Faces)
++            for (var i = 1; i + 1 < f.Outer.Length; i++)
++            {
++                var b = verts.Count;
++                verts.AddRange([s.Vertices[f.Outer[0]], s.Vertices[f.Outer[i]], s.Vertices[f.Outer[i + 1]]]);
++                faces.Add(new Face([b, b + 1, b + 2], [], f.Normal));
++            }
++        return new Solid([.. verts], [.. faces]);
++    }
++
++    static (int Edges, int Surfaces) Count(Solid s)
++    {
++        var e = SurfaceHatches.EdgeFaces(s);
++        return (e.Count(x => x), e.Count(x => !x));
++    }
++
++    [Theory]
++    [InlineData(15)]
++    [InlineData(40)]
++    [InlineData(60)]
++    public void A_tiling_plate_hatches_its_two_slopes_and_none_of_its_four_edges(double pitch)
++    {
++        var plate = Plate(pitch, 0.07);
++        Assert.Equal((4, 2), Count(plate));  // the eaves, the top edge and the two verges; the top and the underside
++        // As triangles: 8 of the edges', 4 of the slopes'.
++        Assert.Equal((8, 4), Count(Triangulated(plate)));
++    }
++
++    [Fact]
++    public void A_slope_given_as_triangles_is_one_surface_wherever_it_stands()
++    {
++        // No rounding splits a slope: raised by any amount (its plane's distance landing on half a millimetre or not), all its
++        // triangles stay one surface.
++        for (var k = 0; k < 40; k++)
++        {
++            var plate = Triangulated(Plate(37.5, 0.07, 2.9 + k * 0.000137));
++            Assert.Equal((8, 4), Count(plate));
++        }
++    }
++
++    [Fact]
++    public void A_tile_hung_panel_standing_upright_keeps_its_hatch()
++    {
++        // A gablet's tile hanging: 2 m wide, 1.5 m high, 70 mm thick; its two broad faces are surfaces, its four edges are not.
++        var panel = Prism.Extrude([new(0, 0, 0), new(2, 0, 0), new(2, 0.07, 0), new(0, 0.07, 0)], null, new Vec3(0, 0, 1.5))!;
++        Assert.Equal((4, 2), Count(panel));
++    }
++
++    [Fact]
++    public void A_small_half_hip_slope_is_a_surface_however_small()
++    {
++        // A triangle of slope 1.8 m wide and 1.2 m high: far wider than any edge.
++        var tri = Prism.Extrude([new(0, 0, 0), new(1.8, 0, 0), new(0.9, 1.2, 0)], null, new Vec3(0, 0, 0.07))!;
++        Assert.Equal((3, 2), Count(tri));
++    }
++}
+-- 
+2.43.0
+
