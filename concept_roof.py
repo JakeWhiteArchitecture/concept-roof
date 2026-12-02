@@ -59,7 +59,8 @@ OWN_MATERIALS = {
     # run one batt round the corner, and draws them nearly blank.
     "Mineral wool insulation": {"color": "#e9d98a", "graphics": {"section": {"hatch": "BATT"}, "joins": False}},
     # under the ridge and hip tiles: a mortar bed, or a dry ridge's batten (Softwood, above); the hip iron at a hip's foot
-    "Mortar": {"color": "#c9c3b6", "graphics": {}},
+    # A bedded ridge's mortar, cut across: a sand stipple, fine enough to show in the bed under a ridge tile at 1:20
+    "Mortar": {"color": "#c9c3b6", "graphics": {"section": {"hatch": "SAND", "hatchScale": 0.3}}},
     "Galvanised steel": {"color": "#8d9399", "graphics": {}},
     # The ridge and hip tiles: no hatch in elevation (the roof's tiling pattern would run across the half-round tiles),
     # made in the colour of the roof's top layer
