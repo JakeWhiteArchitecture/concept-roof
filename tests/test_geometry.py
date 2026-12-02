@@ -235,7 +235,8 @@ class Solids(unittest.TestCase):
         self.assertEqual(parts[-1]["color"], "#b0563d")
         ridge = cr.ridge_parts(settings(), {"Clay tile": "#b0563d"})  # an element of their own
         self.assertEqual([p["name"] for p in ridge], ["Ridge tiles", "Ridge batten", "Ridge end cap", "Ridge end cap"])
-        self.assertEqual(ridge[0]["color"], "#b0563d")  # in the tiles' own material
+        self.assertEqual(ridge[0]["material"], "Ridge tile")  # a material of its own, no tiling hatch in elevation
+        self.assertEqual(ridge[0]["color"], "#b0563d")  # in the roof's colour until the project has the material
         self.assertEqual(ridge[1]["material"], "Softwood")
         self.assertEqual(parts[0]["material"], "Rafter zone")  # its own material, drawn like an air space
 

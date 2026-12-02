@@ -61,10 +61,15 @@ OWN_MATERIALS = {
     # under the ridge and hip tiles: a mortar bed, or a dry ridge's batten (Softwood, above); the hip iron at a hip's foot
     "Mortar": {"color": "#c9c3b6", "graphics": {}},
     "Galvanised steel": {"color": "#8d9399", "graphics": {}},
+    # The ridge and hip tiles: no hatch in elevation (the roof's tiling pattern would run across the half-round tiles),
+    # made in the colour of the roof's top layer
+    "Ridge tile": {"color": "#b0563d", "graphics": {"elevation": {"hatch": None, "fill": None}}},
 }
+RIDGE_MATERIAL = "Ridge tile"
 DEFAULT_RIDGE = {  # half-round tiles along every ridge and hip, on the top layer
     "on": True, "fixing": "dry",  # "dry": on a ridge batten; "mortar": bedded along each edge
     "width": 0.250, "thickness": 0.015, "iron": True,  # a hip iron at the foot of each hip
+    "material": "Ridge tile",  # the tiles' (and a dry ridge's end caps') material
     "apex": "mitre", "tilt": 10.0,  # where hips meet a ridge (mortar bedded): "mitre" three ways, or "over": the ridge's
 }                                   # last tile tipped up "tilt" degrees over the hips' mitre (about 10 clears them)
 RIDGE_APEX = {"mitre": "Three-way mitre", "over": "Ridge over the hips"}
@@ -3018,7 +3023,7 @@ def ridge_parts(st: dict, colors: dict | None = None) -> list[dict]:
     out = []
 
     def part(name, key, shell):
-        material = top.get("material") if key == "tile" else key
+        material = (ridge.get("material") or RIDGE_MATERIAL) if key == "tile" else key
         p = {"name": name, "color": colors.get(material or "") or (layer_color(top, colors) if key == "tile" else
                                                                    OWN_MATERIALS.get(key, {}).get("color", "#b8b8b8")),
              "faces": shell}
@@ -3124,13 +3129,18 @@ def own_materials(st: dict, snap: dict) -> bool:
         names.append(st["fill"]["material"])
     ridge = st.get("ridge") or {}
     if ridge.get("on"):
-        names += ["Softwood" if ridge.get("fixing", "dry") == "dry" else "Mortar"] + (["Galvanised steel"] if ridge.get("iron") else [])
+        names += [ridge.get("material") or RIDGE_MATERIAL, "Softwood" if ridge.get("fixing", "dry") == "dry" else "Mortar"]
+        names += ["Galvanised steel"] if ridge.get("iron") else []
+    colors = material_colors(snap)
     for name in dict.fromkeys(names):
         spec = OWN_MATERIALS.get(name or "")
         if not spec:
             continue
         if name not in have:
-            created = plain(lapin.material.create(name=name, color=spec["color"]))
+            color = spec["color"]
+            if name == RIDGE_MATERIAL:  # the ridge in the roof's own colour
+                color = colors.get(st["layers"][-1].get("material") or "") or color
+            created = plain(lapin.material.create(name=name, color=color))
             if spec["graphics"]:
                 lapin.material.update(id=created["id"] if isinstance(created, dict) else created, **spec["graphics"])
             changed = True

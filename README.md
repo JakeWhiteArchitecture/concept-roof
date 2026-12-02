@@ -100,7 +100,8 @@ their tops cut down to fit under it, as they are on site. Steeper than about 40Â
 sits up on the apex with its crown 10 mm clear. A hip runs out to its foot, its tiles cut on the line of the eaves each side,
 with a galvanised hip iron under the first tile; a half hip's hips stop plain at the raised eave.
 
-The ridge and hip tiles are an element of their own (an IFC roof covering, ROOFING), with the batten or mortar and the hip
+The ridge and hip tiles are in a material of their own, Ridge tile (made in the roof's colour, with no tiling hatch in
+elevation), and an element of their own (an IFC roof covering, ROOFING), with the batten or mortar and the hip
 irons as its parts: they can be scheduled and hidden on their own, and they cut no walls. Turn them off, or change the
 fixing, on the Build-up step.
 
