@@ -1538,6 +1538,18 @@ def plan_layer_shells(st: dict, i: int) -> list[list[dict]]:
         for origin, e1, e2 in gablet_hip_planes(st):
             faces = merge_on_plane(weld(faces), None, origin, e1, e2)
     whole = cancel(weld(faces))
+    # Where the eaves either side of a hip or valley overhang by different amounts, one slope runs on down the line past
+    # the other's end, so the faces the two have on it differ and do not cancel as wholes: cut them to their common part.
+    done = set()
+    for slope in st["slopes"]:
+        if slope.get("raised") is not None:
+            continue
+        for e in (e for loop in slope["loops"] for e in loop):
+            if e["kind"] == "line" and e.get("line") in ("hip", "valley"):
+                key = frozenset((tuple(round(c, 4) for c in e["a"]), tuple(round(c, 4) for c in e["b"])))
+                if key not in done:
+                    done.add(key)
+                    whole = merge_on_face(whole, None, e["a"], (e["b"][0] - e["a"][0], e["b"][1] - e["a"][1]), join=False)
     return ([whole] if whole else []) + shells
 
 

@@ -1297,6 +1297,16 @@ class Overhangs(unittest.TestCase):
             self.assertEqual(cr.open_edges(cr.plan_layer_faces(st, i)), 0)
         self.assertAlmostEqual(cr.h_of(cr.edge_frame(st, 2), cr.overhang_outline(st)[2]), WALL["outer"] - 0.55, places=5)
 
+    def test_eaves_overhanging_by_different_amounts_close_where_they_meet(self):
+        """Either side of a hip or a valley, one slope runs on down the line past the other's end: each layer still
+        closes as Lapin takes it (each edge once each way), here moving the L's side that made a pinch at its valley."""
+        for name, k in (("L", 2), ("T", 2), ("T", 7), ("pentagon", 1), ("pentagon", 4)):
+            for d in (0.25, -0.15):
+                st = plan_settings(name, walls=True)
+                st["overhangs"] = {f"e{k}": st["eaves_overhang"] + d}
+                for part in cr.roof_parts(st):
+                    self.assertEqual(lapin_open_edges(cr.weld(part["faces"])), 0, (name, k, d, part["name"]))
+
     def test_an_unmoved_outline_changes_nothing(self):
         st = plan_settings("L", walls=True)
         self.assertFalse(cr.overhangs_from(st, cr.overhang_outline(st)))
