@@ -1434,8 +1434,7 @@ def slope_layer_faces(st: dict, slope: dict, i: int, fill: bool = False) -> list
     return faces
 
 
-def _slope_layer_faces(st: dict, slope: dict, i: int, fill: bool = False, carved: bool = False) -> list[dict]:
-    """`carved`: instead only what the top layer gives up to mortar under bedded hips' feet (_hip_foot_notch)."""
+def _slope_layer_faces(st: dict, slope: dict, i: int, fill: bool = False) -> list[dict]:
     k = slope["eave"]
     key = f"e{k}"
     up = slope.get("raised")
@@ -1444,10 +1443,7 @@ def _slope_layer_faces(st: dict, slope: dict, i: int, fill: bool = False, carved
     h_out = min(h for h, _ in end) - 0.05
     regions = slope_regions(st, slope, i, h_out, reach=fill_stop if fill else None, fill=fill)
     if regions and i == len(st["layers"]) - 1 and not fill:
-        regions, cut = _hip_foot_notch(st, slope, regions)
-        regions = cut if carved else regions
-    elif carved:
-        return []
+        regions = _hip_foot_notch(st, slope, regions)
     if not regions:
         return []
     h_far = max(h_of(frame, p) for r in regions for p in r) + 0.1
@@ -1542,34 +1538,18 @@ def plan_layer_shells(st: dict, i: int) -> list[list[dict]]:
 
 
 HIP_FOOT_BED = 0.150  # under a bedded hip's foot the tiles are mortar, this far up under the hip tile (along it) past
-#                       where its edges reach the eaves
+#                       where it reaches the eaves
+HIP_FOOT_ROUND = 0.6  # a bedded hip's foot, where its two eaves faces meet, rounded to this much of the tile's radius
 
 
-def _hip_foot_notch(st: dict, slope: dict, regions: list) -> tuple[list, list]:
-    """The top layer's plan regions on a slope with a notch at the foot of each bedded hip on it, and what the notches
-    take out: the hip tile's half width to this side of the hip, from past the eaves up to HIP_FOOT_BED under the
-    tile, which is mortar there (hip_foot_mortar), not tiles."""
-    ridge = st.get("ridge") or {}
-    if not ridge.get("on") or ridge.get("fixing", "dry") == "dry" or slope.get("raised") is not None or "outline" not in st:
-        return regions, []
-    r_out = ridge["width"] / 2
-    cut = []
-    for run in ridge_runs(st):
-        if run["foot"] is None or not any(s is slope or s.get("eave") == slope["eave"] and s.get("raised") is None
-                                          for s in run["slopes"]):
-            continue
-        foot = run["a"] if run["foot"] == 0 else run["b"]
-        other = run["b"] if run["foot"] == 0 else run["a"]
-        up = _unit((other[0] - foot[0], other[1] - foot[1]))
-        u = _run_frame(st, run)["u"]
-        reach = 0.0  # up the hip (on plan) to where the tile's edges reach the eaves
-        for n, _ in _foot_planes(st, run, run["foot"]):
-            nu = n[0] * up[0] + n[1] * up[1]
-            for side in (1, -1):
-                lat = (-up[1] * side, up[0] * side)
-                if nu < -1e-9:
-                    reach = max(reach, r_out * (n[0] * lat[0] + n[1] * lat[1]) / -nu)
-        d = reach + HIP_FOOT_BED * math.hypot(u[0], u[1])
+def _hip_foot_notch(st: dict, slope: dict, regions: list) -> list:
+    """The top layer's plan regions on a slope with a notch at the foot of each bedded hip on it, which the hip's mortar
+    fills (_foot_bed): to this side of the hip out to where the tile's underside comes down on the tiles, from past
+    the eaves up to its line square across the hip on plan."""
+    if slope.get("raised") is not None or "outline" not in st:
+        return regions
+    for foot, bed in _ridge_layout(st)["feet"].items():
+        up, d, (x_l, x_r), vp = bed["up"], bed["d"], bed["x"], bed["v"]
         out = []
         for region in regions:
             k = min(range(len(region)), key=lambda j: math.dist(region[j], foot))
@@ -1578,50 +1558,23 @@ def _hip_foot_notch(st: dict, slope: dict, regions: list) -> tuple[list, list]:
                 out.append(region)  # no corner of this region on the hip at its foot
                 continue
             prev, nxt = region[k - 1], region[(k + 1) % len(region)]
-
-            def along_hip(q):
-                e = _unit((q[0] - v[0], q[1] - v[1]))
-                return abs(e[0] * up[0] + e[1] * up[1]) > 0.999
-            hip_first = along_hip(prev)
+            e_prev = _unit((prev[0] - v[0], prev[1] - v[1]))
+            hip_first = abs(e_prev[0] * up[0] + e_prev[1] * up[1]) > 0.999  # the edge before runs up the hip
             b = nxt if hip_first else prev  # the far end of the edge out along the eaves
-            lat = _unit((b[0] - v[0] - up[0] * ((b[0] - v[0]) * up[0] + (b[1] - v[1]) * up[1]),
-                         b[1] - v[1] - up[1] * ((b[0] - v[0]) * up[0] + (b[1] - v[1]) * up[1])))  # across, to this side
             ev = (b[0] - v[0], b[1] - v[1])
+            along = ev[0] * up[0] + ev[1] * up[1]
+            lat = _unit((ev[0] - up[0] * along, ev[1] - up[1] * along))  # across, to this side
+            x = x_r if lat[0] * vp[0] + lat[1] * vp[1] > 0 else -x_l
             off = ev[0] * lat[0] + ev[1] * lat[1]
-            if off <= r_out:
+            if off <= x:
                 out.append(region)
                 continue
-            e = (v[0] + ev[0] * r_out / off, v[1] + ev[1] * r_out / off)  # on the eaves edge, the tile's half width out
+            e = (v[0] + ev[0] * x / off, v[1] + ev[1] * x / off)  # on the eaves edge, out to the tile's underside
             h = (foot[0] + up[0] * d, foot[1] + up[1] * d)  # on the hip
-            c = (h[0] + lat[0] * r_out, h[1] + lat[1] * r_out)
-            notch = [h, c, e] if hip_first else [e, c, h]
-            out.append(region[:k] + notch + region[k + 1:])
-            cut.append(anticlockwise([v, e, c, h]))
+            c = (h[0] + lat[0] * x, h[1] + lat[1] * x)
+            out.append(region[:k] + ([h, c, e] if hip_first else [e, c, h]) + region[k + 1:])
         regions = out
-    return regions, cut
-
-
-def hip_foot_mortar(st: dict) -> list[list[dict]]:
-    """The mortar under bedded hips' feet that takes the place of the tiles (_hip_foot_notch): a solid a slope."""
-    plan = as_plan(st)
-    top = len(plan["layers"]) - 1
-    out = []
-    for slope in plan["slopes"]:
-        faces = weld(_slope_layer_faces(plan, slope, top, carved=True))
-        while faces:  # a slope with two hips' feet on it: a solid each (faces joined by a corner together)
-            group, points = [faces.pop(0)], set()
-            points |= set(group[0]["outer"])
-            grew = True
-            while grew:
-                grew = False
-                for f in list(faces):
-                    if points & set(f["outer"]):
-                        faces.remove(f)
-                        group.append(f)
-                        points |= set(f["outer"])
-                        grew = True
-            out.append(group)
-    return out
+    return regions
 
 
 def gablet_hip_planes(st: dict) -> list[tuple]:
@@ -3169,17 +3122,12 @@ def _cocked_parts(plan: dict, f: dict, c: dict, part) -> list[dict]:
     return out
 
 
-def ridge_parts(st: dict, colors: dict | None = None) -> list[dict]:
-    """The ridge and hip tiles, with what holds them (a dry ridge's batten, or a mortar bed) and a hip iron at each hip's
-    foot: a part for each piece of each run, each a closed solid. A dry ridge's runs are mitred three ways where
-    they meet (_three_way)."""
-    ridge = st.get("ridge") or {}
-    if not ridge.get("on") or not is_plan(st) and "outline" not in st:
-        return []
-    colors = colors or {}
-    plan = as_plan(st)
-    plan.setdefault("ridge", ridge)
-    top = st["layers"][-1]
+def _ridge_layout(plan: dict) -> dict:
+    """How the ridge and hip tiles lie: the runs, their ends (cuts), frames, each tile's centre height (centres, None
+    for its own), the corners of its curves (arcs: outer, inner), a bedded ridge's tipped ends over its hips (cocked),
+    and each bedded hip's foot bed (_foot_bed), keyed by the foot on plan. A dry hip's foot is cut square (_square_foot);
+    a bedded hip's runs on to be cut off flush with the tiles' eaves either side, rounded where they meet."""
+    ridge = plan["ridge"]
     runs = ridge_runs(plan)
     cuts = _run_cuts(plan, runs, ridge["width"])
     frames = [_run_frame(plan, run) for run in runs]
@@ -3189,16 +3137,158 @@ def ridge_parts(st: dict, colors: dict | None = None) -> list[dict]:
     centres = _three_way(plan, runs, frames, cuts) if runs and not over else [None] * len(runs)
     r_out = ridge["width"] / 2
     r_in = r_out - ridge["thickness"]
+    hcs = [_tile_centre(plan, f["m"]) if h0 is None else h0 for f, h0 in zip(frames, centres)]
     for r, run in enumerate(runs):
-        if run["foot"] is not None:
-            f = frames[r]
-            h0 = _tile_centre(plan, f["m"]) if centres[r] is None else centres[r]
-            if dry:
-                cuts[r][run["foot"]] = _square_foot(cuts[r][run["foot"]], run["foot"], f, h0, r_out)
-            else:  # a bedded hip, tile and mortar, cut off flush with the tiles' own eaves, each side's
-                square = (plan.get("eaves") or {}).get("cut", ["plumb"])[-1] == "square"
-                planes = _foot_planes(plan, run, run["foot"], square)
-                cuts[r][run["foot"]] = _end(planes) if planes else cuts[r][run["foot"]]
+        if run["foot"] is None:
+            continue
+        if dry:
+            cuts[r][run["foot"]] = _square_foot(cuts[r][run["foot"]], run["foot"], frames[r], hcs[r], r_out)
+            continue
+        square = (plan.get("eaves") or {}).get("cut", ["plumb"])[-1] == "square"
+        planes = _foot_planes(plan, run, run["foot"], square)
+        if len(planes) == 2:
+            foot = run["a"] if run["foot"] == 0 else run["b"]
+            z, _ = _top_plane(plan, run["slopes"][0])
+            planes = _rounded(planes, HIP_FOOT_ROUND * r_out, (foot[0], foot[1], z(foot)))
+        if planes:
+            cuts[r][run["foot"]] = _end(planes)
+    arcs = [tuple(_arc_angles(_arc_creases(rr, hc, c, f["pa"], f["u"], f["v"], f["w"]), rr) for rr in (r_out, r_in))
+            for c, f, hc in zip(cuts, frames, hcs)]
+    feet = {}
+    for r, run in enumerate(runs):
+        if not dry and run["foot"] is not None and len(cuts[r][run["foot"]]["planes"]) > 2:
+            bed = _foot_bed(plan, run, frames[r], centres[r], arcs[r][1])
+            if bed:
+                feet[run["a"] if run["foot"] == 0 else run["b"]] = bed
+    return {"runs": runs, "cuts": cuts, "frames": frames, "centres": centres, "arcs": arcs, "cocked": cocked,
+            "feet": feet}
+
+
+def _rounded(planes: list, radius: float, near, steps: int = 6) -> list:
+    """Two planes meeting in an edge that stands out, with the edge rounded off: planes between them, tangent to a
+    cylinder of `radius` inside both, `steps` facets round it. `near`: a point by the edge."""
+    (n1, o1), (n2, o2) = planes
+    along = _unit(_cross(n1, n2))
+    rows, rhs = (n1, n2, along), (o1 - radius, o2 - radius, _dot(along, near))
+    det = _dot(rows[0], _cross(rows[1], rows[2]))
+    if abs(det) < 1e-9:
+        return planes
+    crosses = (_cross(rows[1], rows[2]), _cross(rows[2], rows[0]), _cross(rows[0], rows[1]))
+    centre = tuple(sum(rhs[k] * crosses[k][i] for k in range(3)) / det for i in range(3))  # on the cylinder's axis
+    angle = math.acos(max(-1.0, min(1.0, _dot(n1, n2))))
+    if angle < 1e-6:
+        return planes
+    out = [(n1, o1)]
+    for k in range(1, steps):
+        t = k / steps
+        a_, b_ = math.sin((1 - t) * angle) / math.sin(angle), math.sin(t * angle) / math.sin(angle)
+        n = _unit(tuple(a_ * n1[i] + b_ * n2[i] for i in range(3)))
+        out.append((n, _dot(n, centre) + radius))
+    return out + [(n2, o2)]
+
+
+def _foot_bed(plan: dict, run: dict, frame: dict, h0: float | None, angles: list) -> dict | None:
+    """The mortar at a bedded hip's foot, in place of the tiles under it: across the run (section, (v, w)) from the
+    tile's underside down through the top layer, out to where the underside comes down on the tiles (x: v left and
+    right); from the foot up to `back`, a plumb plane square across the hip on plan, HIP_FOOT_BED up under the tile
+    past where it reaches the eaves (d up the hip on plan from the foot, along `up`)."""
+    m = frame["m"]
+    ring = _end_fill(plan, m, h0, angles)
+    if not ring:
+        return None
+    right = max(range(len(ring)), key=lambda i: (ring[i][0], -i))
+    line = ring[:right + 1]  # the underside, left to right
+    x_l, x_r = line[0][0], line[-1][0]
+    foot = run["a"] if run["foot"] == 0 else run["b"]
+    other = run["b"] if run["foot"] == 0 else run["a"]
+    up = _unit((other[0] - foot[0], other[1] - foot[1]))
+    reach = 0.0  # up the hip (on plan) to where the bed's edges reach the eaves
+    for n, _ in _foot_planes(plan, run, run["foot"]):
+        nu = n[0] * up[0] + n[1] * up[1]
+        for lat, x in (((-up[1], up[0]), x_r), ((up[1], -up[0]), -x_l)):
+            if nu < -1e-9:
+                reach = max(reach, max(x_r, -x_l) * (n[0] * lat[0] + n[1] * lat[1]) / -nu)
+    u = frame["u"]
+    d = reach + HIP_FOOT_BED * math.hypot(u[0], u[1])
+    t = plan["layers"][-1]["thickness"] * math.sqrt(1 + m * m)  # the top layer's depth, across the run
+    at = (foot[0] + up[0] * d, foot[1] + up[1] * d)
+    return {"up": up, "d": d, "x": (x_l, x_r), "v": _unit((frame["v"][0], frame["v"][1])),
+            "section": line + [(x_r, -x_r * m - t), (0.0, -t), (x_l, x_l * m - t)],
+            "back": ((up[0], up[1], 0.0), up[0] * at[0] + up[1] * at[1])}
+
+
+def _on_edge_points(poly: list, points) -> list:
+    """A polygon (3D) with every one of `points` that lies inside one of its edges put in, in order."""
+    out = []
+    for i, p in enumerate(poly):
+        q = poly[(i + 1) % len(poly)]
+        out.append(p)
+        d = tuple(q[c] - p[c] for c in range(3))
+        size = _dot(d, d)
+        if size < 1e-18:
+            continue
+        lo = [min(p[c], q[c]) - 1e-6 for c in range(3)]
+        hi = [max(p[c], q[c]) + 1e-6 for c in range(3)]
+        on = []
+        for x in points:
+            if not all(lo[c] <= x[c] <= hi[c] for c in range(3)) or x == p or x == q:
+                continue
+            k = _dot(tuple(x[c] - p[c] for c in range(3)), d) / size
+            if 1e-9 < k < 1 - 1e-9 and math.dist(x, tuple(p[c] + d[c] * k for c in range(3))) < 1e-6:
+                on.append((k, x))
+        out += [x for _, x in sorted(on)]
+    return out
+
+
+def _merge_at(a: list, b: list, plane) -> list | None:
+    """Two closed solids meeting on a plane, b's face there inside a's and sharing an edge chain with it, as one solid
+    (None if they do not meet so)."""
+    n, off = plane
+
+    def on(f):
+        return all(abs(_dot(n, p) - off) < 1e-6 for p in f["outer"])
+    fa, fb = [f for f in a if on(f)], [f for f in b if on(f)]
+    if len(fa) != 1 or len(fb) != 1:
+        return None
+    ca = _on_edge_points(fa[0]["outer"], set(fb[0]["outer"]))
+    cb = _on_edge_points(fb[0]["outer"], set(fa[0]["outer"]))[::-1]  # turned to run as a's does
+    shared = set(ca) & set(cb)
+
+    def apart(poly):  # (the shared corner before, the chain of its own, the shared corner after)
+        k = len(poly)
+        for i in range(k):
+            if poly[i] in shared and poly[(i + 1) % k] not in shared:
+                chain, j = [], (i + 1) % k
+                while poly[j] not in shared:
+                    chain.append(poly[j])
+                    j = (j + 1) % k
+                return poly[i], chain, poly[j]
+        return None
+    pa_, pb_ = apart(ca), apart(cb)
+    if not pa_ or not pb_ or pa_[0] != pb_[0] or pa_[2] != pb_[2]:
+        return None
+    band = [pa_[0]] + pa_[1] + [pa_[2]] + pb_[1][::-1]
+    faces = [f for f in a if not on(f)] + [f for f in b if not on(f)] + [{"outer": band}]
+    points = {p for f in faces for p in f["outer"]}
+    return outward([{"outer": _on_edge_points(f["outer"], points)} for f in faces])
+
+
+def ridge_parts(st: dict, colors: dict | None = None) -> list[dict]:
+    """The ridge and hip tiles, with what holds them (a dry ridge's batten, or a mortar bed) and a hip iron at each hip's
+    foot: a part for each piece of each run, each a closed solid. A dry ridge's runs are mitred three ways where
+    they meet (_three_way). Under a bedded hip's foot the mortar takes the tiles' place (_foot_bed), one solid with
+    the bed under the tile when that is solid."""
+    ridge = st.get("ridge") or {}
+    if not ridge.get("on") or not is_plan(st) and "outline" not in st:
+        return []
+    colors = colors or {}
+    plan = as_plan(st)
+    plan.setdefault("ridge", ridge)
+    top = st["layers"][-1]
+    lay = _ridge_layout(plan)
+    runs, cuts, frames, centres, cocked = lay["runs"], lay["cuts"], lay["frames"], lay["centres"], lay["cocked"]
+    dry = ridge.get("fixing", "dry") == "dry"
+    solid_bed = ridge.get("bed", "solid") == "solid"
     out = []
 
     def part(name, key, shell):
@@ -3209,12 +3299,12 @@ def ridge_parts(st: dict, colors: dict | None = None) -> list[dict]:
         if material:
             p["material"] = material
         return p
-    for r, (run, (cut0, cut1), f, h0) in enumerate(zip(runs, cuts, frames, centres)):
+    for r, (run, (cut0, cut1), f, h0, arcs) in enumerate(zip(runs, cuts, frames, centres, lay["arcs"])):
         pa, u, v, w, m = f["pa"], f["u"], f["v"], f["w"], f["m"]
         tipped = cocked.get(r, {})
-        hc = _tile_centre(plan, m) if h0 is None else h0
         # the tile's curves with a corner wherever an end's planes cross them, the strips between as even as they go
-        arcs = tuple(_arc_angles(_arc_creases(rr, hc, [cut0, cut1], pa, u, v, w), rr) for rr in (r_out, r_in))
+        bed = lay["feet"].get(run["a"] if run["foot"] == 0 else run["b"]) if run["foot"] is not None else None
+        beds = []
         for name, key, poly in _section_of(plan, m, h0, arcs):
             # under the tile, the batten or mortar stops at a verge's end fill, or (plumb) at a tipped tile's hinge
             ends = [_inset(c) if key != "tile" and c["verge"] else c for c in (cut0, cut1)]
@@ -3222,9 +3312,21 @@ def ridge_parts(st: dict, colors: dict | None = None) -> list[dict]:
                 if key != "tile":
                     at = tuple(c["apex"][i] - c["t"][i] * c["back"] for i in range(3))
                     ends[e] = _end([((c["t"][0], c["t"][1], 0.0), c["t"][0] * at[0] + c["t"][1] * at[1])])
+            if key != "tile" and bed:  # the bed starts behind the mortar at the foot
+                (n, off) = bed["back"]
+                ends[run["foot"]] = _end([(tuple(-c for c in n), -off)])
             shell = _run_solid(poly, pa, u, v, w, ends, RIDGE_FACET_MIN if key == "tile" else 1e-4)
-            if shell:
+            if shell and key != "tile" and bed:
+                beds.append(shell)
+            elif shell:
                 out.append(part(name, key, shell))
+        if bed:  # the mortar at the foot, in the tiles' place: with a solid bed, one solid with it
+            ends = [cut0, cut1]
+            ends[1 - run["foot"]] = _end([bed["back"]])
+            block = _run_solid(bed["section"], pa, u, v, w, ends)
+            merged = _merge_at(block, beds[0], bed["back"]) if block and solid_bed and len(beds) == 1 else None
+            for shell in [merged] if merged else beds + [block] if block else beds:
+                out.append(part("Ridge mortar", "Mortar", shell))
         fill = _end_fill(plan, m, h0, arcs[1])
         for c in (cut0, cut1):
             if c["verge"] and fill:
@@ -3237,8 +3339,6 @@ def ridge_parts(st: dict, colors: dict | None = None) -> list[dict]:
             out += _cocked_parts(plan, f, c, part)
         if ridge.get("iron") and run["foot"] is not None:
             out += _hip_iron(run, pa, u, v, w, (cut0 if run["foot"] == 0 else cut1)["planes"], colors)
-    if not dry:  # under bedded hips' feet, mortar in place of the tiles
-        out += [part("Hip foot mortar", "Mortar", shell) for shell in hip_foot_mortar(plan)]
     return out
 
 
