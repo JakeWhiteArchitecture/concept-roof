@@ -1831,6 +1831,10 @@ def plan_ridge_height(st: dict) -> float:
     return top
 
 
+PREVIEW_ROUNDING = 1e-4  # Lapin's roof preview gives its points to a tenth of a millimetre: a line's end can lie up to
+# half that from the outline's corner worked out exactly (where the roof's slopes are found again, apply_ends)
+
+
 def slopes_from_lines(outline: list, kinds: list[str], eaves: list, lines: list[dict], runs: dict | None = None,
                       raised: dict | None = None) -> list[dict]:
     """Lapin's roof, as its preview gives it (the eaves' outline and the ridges, hips and valleys), cut into slopes.
@@ -1845,9 +1849,9 @@ def slopes_from_lines(outline: list, kinds: list[str], eaves: list, lines: list[
     n = len(eaves)
     pts: list = []
 
-    def vid(p) -> int:
+    def vid(p) -> int:  # within PREVIEW_ROUNDING, one point: the outline's corner (taken first) or the first line end
         for j, q in enumerate(pts):
-            if abs(q[0] - p[0]) < 1e-5 and abs(q[1] - p[1]) < 1e-5:
+            if abs(q[0] - p[0]) < PREVIEW_ROUNDING and abs(q[1] - p[1]) < PREVIEW_ROUNDING:
                 return j
         pts.append((float(p[0]), float(p[1])))
         return len(pts) - 1
@@ -1876,7 +1880,7 @@ def slopes_from_lines(outline: list, kinds: list[str], eaves: list, lines: list[
             if j in (a, b):
                 continue
             t = ((q[0] - pa[0]) * dx + (q[1] - pa[1]) * dy) / size2
-            if 1e-6 < t < 1 - 1e-6 and abs((q[0] - pa[0]) * dy - (q[1] - pa[1]) * dx) / math.sqrt(size2) < 1e-5:
+            if 1e-6 < t < 1 - 1e-6 and abs((q[0] - pa[0]) * dy - (q[1] - pa[1]) * dx) / math.sqrt(size2) < PREVIEW_ROUNDING:
                 on.append((t, j))
         chain = [a] + [j for _, j in sorted(on)] + [b]
         split += [(chain[s], chain[s + 1], data) for s in range(len(chain) - 1)]
@@ -1937,7 +1941,57 @@ def slopes_from_lines(outline: list, kinds: list[str], eaves: list, lines: list[
                 break
         else:
             merged.append({"eave": eave, "loops": loops})
-    return merged
+    return _exact_junctions(outline, merged)
+
+
+def _exact_junctions(outline: list, slopes: list[dict]) -> list[dict]:
+    """Each point where three or more slopes meet (the end of a hip, valley or ridge at another), moved to where their
+    planes truly meet: as far in from each slope's own edge of the outline (they share one pitch, and each rises from its
+    edge). Lapin's preview gives the point to a tenth of a millimetre, and each slope would put it at a height of its own
+    there, a few hundredths of a millimetre apart: the slopes' faces at it would not meet, and the layers not close. A
+    point on a raised slope (a half hip's) or a gablet's face is left as it is."""
+    sign = 1.0 if signed_area(outline) >= 0 else -1.0
+
+    def inward(k):  # the unit normal into the roof of outline edge k, and its offset: n · p - off is how far in p lies
+        a, b = outline[k], outline[(k + 1) % len(outline)]
+        size = math.hypot(b[0] - a[0], b[1] - a[1])
+        n = (-sign * (b[1] - a[1]) / size, sign * (b[0] - a[0]) / size)
+        return n, n[0] * a[0] + n[1] * a[1]
+    meeting, fixed = {}, set()
+    for slope in slopes:
+        for loop in slope["loops"]:
+            for e in loop:
+                if e["kind"] != "line":
+                    continue
+                for p in (tuple(e["a"]), tuple(e["b"])):
+                    if slope.get("raised") is not None or e.get("line") == "gablet":
+                        fixed.add(p)
+                    else:
+                        meeting.setdefault(p, set()).add(slope["eave"])
+    moved = {}
+    for p, eaves in meeting.items():
+        if p in fixed or len(eaves) < 3:
+            continue
+        (n0, o0), *rest = [inward(k) for k in sorted(eaves)]
+        rows = [(n[0] - n0[0], n[1] - n0[1], off - o0) for n, off in rest]  # equally far in: (n - n0) · q = off - o0
+        a11 = sum(r[0] * r[0] for r in rows)
+        a12 = sum(r[0] * r[1] for r in rows)
+        a22 = sum(r[1] * r[1] for r in rows)
+        b1 = sum(r[0] * r[2] for r in rows)
+        b2 = sum(r[1] * r[2] for r in rows)
+        det = a11 * a22 - a12 * a12
+        if abs(det) < 1e-9:
+            continue
+        q = ((a22 * b1 - a12 * b2) / det, (a11 * b2 - a12 * b1) / det)
+        if math.dist(q, p) < 10 * PREVIEW_ROUNDING:  # Lapin's rounding, not another point
+            moved[p] = q
+    for slope in slopes:
+        for loop in slope["loops"]:
+            for e in loop:
+                for end in ("a", "b"):
+                    if e["kind"] == "line" and tuple(e[end]) in moved:
+                        e[end] = list(moved[tuple(e[end])])
+    return slopes
 
 
 def _pieces(loop: list) -> list[list]:
@@ -2530,6 +2584,8 @@ def ridge_runs(st: dict) -> list[dict]:
         if line["kind"] == "hip" and all(sl.get("raised") is None for sl in line["slopes"]):
             z, _ = _top_plane(plan, line["slopes"][0])
             foot = 0 if z(ends[0]) < z(ends[1]) else 1
+            if met((a, b)[foot]):  # its low end is where other lines meet (a hip Lapin split at a junction): no foot
+                foot = None
         runs.append({"kind": line["kind"], "a": ends[0], "b": ends[1], "slopes": line["slopes"], "foot": foot})
     return runs
 
@@ -2957,7 +3013,18 @@ def _run_solid(points: list, origin, u, v, w, ends, snap_to: float = 1e-4) -> li
     faces = [{"outer": [pos(x, 0) for x in piece]} for piece in pieces[0]]
     faces += [{"outer": [pos(x, 1) for x in piece][::-1]} for piece in pieces[1]]
     faces += [{"outer": [a[(i + 1) % m], a[i], b[i], b[(i + 1) % m]]} for i in range(m)]
-    return outward(faces)
+    return outward(_tidy(faces))
+
+
+def _tidy(faces: list[dict]) -> list[dict]:
+    """Faces with a corner repeated (points of the section a hair apart, one point once rounded) taken out of them, and
+    a face left with fewer than three corners dropped: it encloses nothing, and its edges pair up in its neighbours."""
+    out = []
+    for f in faces:
+        pts = [p for i, p in enumerate(f["outer"]) if p != f["outer"][i - 1]]
+        if len(set(pts)) >= 3:
+            out.append(dict(f, outer=pts))
+    return out
 
 
 def _area2(poly: list) -> float:

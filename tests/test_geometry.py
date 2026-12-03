@@ -868,6 +868,8 @@ def plan_settings(name, walls=False, **changes):
     st = cr.new_settings(pv["outline"], pv["kinds"], base_z=3.0, storey="storey", pitch=35.0, eaves_overhang=0.3, gable_overhang=0.2)
     st["slopes"] = cr.slopes_from_lines(pv["outline"], pv["kinds"], pv["eaves"], pv["lines"])
     st["lines"] = [x for x in pv["lines"] if x["kind"] in ("ridge", "hip", "valley")]
+    st["base"] = {"kinds": list(st["kinds"]), "lines": [dict(x) for x in st["lines"]]}  # as Lapin's roof gave them
+    cr.apply_ends(st)  # the slopes again from the exact outline, as each build does (check)
     st["plate"]["on"] = walls
     if walls:
         st["walls"] = {f"e{k}": dict(WALL, id=f"w{k}") for k in range(len(pv["outline"]))}
@@ -903,7 +905,36 @@ class Plans(unittest.TestCase):
 
     def test_slopes_are_read_from_lapins_ridges_hips_and_valleys(self):
         self.assertEqual({name: len(plan_settings(name)["slopes"]) for name in PLANS},
-                         {"L": 4, "L-gables": 4, "L-narrow-wing": 5, "T": 6, "U": 6, "Z": 6})
+                         {"L": 4, "L-gables": 4, "L-narrow-wing": 5, "T": 6, "U": 6, "Z": 6, "pentagon": 5})
+
+    def test_an_irregular_pentagon_roof_closes_as_lapin_takes_it(self):
+        # Lapin gives the hips' junctions to 0.1 mm: each slope put a junction at a height of its own, so the layers did not
+        # close there; each is now where the slopes' planes meet. Its two hips between junctions reach no eaves, so they
+        # have no foot (a bedded one notched the tiles at the junction, two pieces touching along an upright edge).
+        for fixing in ("dry", "mortar"):
+            st = plan_settings("pentagon", walls=True)
+            st["ridge"].update(on=True, fixing=fixing)
+            self.assertEqual(cr.check(st), [], fixing)
+            self.assertEqual(len(st["slopes"]), 5)
+            self.assertEqual(sorted(r["foot"] is not None for r in cr.ridge_runs(st)), [False] * 2 + [True] * 5)
+            for part in cr.roof_parts(st) + cr.ridge_parts(st):
+                self.assertEqual(lapin_open_edges(cr.for_lapin(part["faces"])), 0, f"{fixing}: {part['name']}")
+
+    def test_five_hips_meeting_at_one_apex_give_ridge_tiles_lapin_takes(self):
+        # On an irregular pentagon with walls, two of a hip's cut planes at the apex cross the section a micrometre apart:
+        # one point once rounded, which left faces of no area (Lapin refused the tiles). Every face has area; edges pair.
+        for fixing in ("dry", "mortar"):
+            st = plan_settings("pentagon", walls=True)
+            st["ridge"].update(on=True, fixing=fixing)
+            for part in cr.ridge_parts(st):
+                faces = cr.for_lapin(part["faces"])
+                self.assertEqual(cr.open_edges(faces), 0, f"{fixing}: {part['name']}")
+                for f in faces:
+                    p = f["outer"]
+                    self.assertEqual(len(set(p)), len(p), f"{fixing}: {part['name']}, a corner repeated")
+                    n = [sum(p[i - 1][(c + 1) % 3] * p[i][(c + 2) % 3] - p[i - 1][(c + 2) % 3] * p[i][(c + 1) % 3]
+                             for i in range(len(p))) for c in range(3)]
+                    self.assertGreater(math.hypot(*n), 1e-9, f"{fixing}: {part['name']}, a face of no area")
 
     def test_the_valley_of_an_l_runs_at_45_degrees(self):
         [valley] = [x for x in plan_settings("L")["lines"] if x["kind"] == "valley"]
@@ -1104,6 +1135,18 @@ class Insulation(unittest.TestCase):
 
 def edges_of_open(faces):
     return cr.open_edges(faces)
+
+
+def lapin_open_edges(faces):
+    """Edges not used once each way, Lapin's rule for one solid: an edge two faces use the same way (two pieces
+    touching along a line) is open too."""
+    count = {}
+    for f in faces:
+        p = f["outer"]
+        for k in range(len(p)):
+            e = (p[k], p[(k + 1) % len(p)])
+            count[e] = count.get(e, 0) + 1
+    return sum(1 for (a, b), c in count.items() if c != 1 or count.get((b, a), 0) != 1)
 
 
 class RafterPieces(unittest.TestCase):
