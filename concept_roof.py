@@ -3135,7 +3135,9 @@ def _run_solid(points: list, origin, u, v, w, ends, snap_to: float = 1e-4) -> li
     faces = [{"outer": [pos(x, 0) for x in piece]} for piece in pieces[0]]
     faces += [{"outer": [pos(x, 1) for x in piece][::-1]} for piece in pieces[1]]
     faces += [{"outer": [a[(i + 1) % m], a[i], b[i], b[(i + 1) % m]]} for i in range(m)]
-    return outward(_tidy(faces))
+    # Where many runs meet (a circle's hips at its middle), the end's planes put corners micrometres apart: one point
+    # each, as Lapin would make them when it keeps points to a tenth of a millimetre, so no face is left with no area.
+    return outward(_tidy(weld(faces)))
 
 
 def _tidy(faces: list[dict]) -> list[dict]:

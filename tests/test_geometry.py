@@ -929,6 +929,17 @@ class Plans(unittest.TestCase):
                     self.assertEqual(lapin_open_edges(cr.weld(part["faces"])), 0, (name, fixing, part["name"]))
         self.assertEqual(len(cr.ridge_runs(cr.as_plan(plan_settings("hexagon")))), 6)  # a hip tile up each hip
 
+    def test_where_many_hips_meet_no_ridge_part_has_corners_a_hair_apart(self):
+        """At a circle's middle, 32 hips meet: their battens' ends put corners micrometres apart, which Lapin, keeping
+        points to a tenth of a millimetre, made one, leaving a face of no area (two battens it would not take)."""
+        st = plan_settings("circle", walls=True)
+        for fixing in ("dry", "mortar"):
+            st["ridge"] = dict(cr.DEFAULT_RIDGE, fixing=fixing)
+            for part in cr.ridge_parts(st):
+                pts = {q for f in part["faces"] for q in f["outer"]}
+                near = [(p, q) for p in pts for q in pts if p < q and math.dist(p, q) < 2e-5]
+                self.assertEqual(near, [], (fixing, part["name"]))
+
     def test_lines_that_do_not_meet_are_refused_not_built_as_half_a_roof(self):
         # A line stopping short (here a hip, 1 mm off the junction it runs up to) left the slopes either side as one: a
         # plan built with a slope missing. It is refused, with the point, as is the check of settings that come to it.
