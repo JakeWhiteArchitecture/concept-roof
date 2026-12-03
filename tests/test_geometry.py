@@ -344,7 +344,9 @@ class Ridge(unittest.TestCase):
         self.assertAlmostEqual(max(xs), max(run["a"][0], run["b"][0]) + t, places=3)
         self.assertAlmostEqual(max(ys) - min(ys), cr.DEFAULT_RIDGE["width"], places=3)  # level ridge: its full width on plan
         z, _ = cr._top_plane(st, st["slopes"][0])
-        edge = [q[2] for f in tile["faces"] for q in f["outer"] if abs(abs(q[1] - run["a"][1]) - 0.125) < 1e-4]
+        st["ridge"] = dict(cr.DEFAULT_RIDGE, fixing="mortar")  # the same tile, without a dry ridge's ends hanging over the verges
+        bare = next(p for p in cr.ridge_parts(st) if p["name"] == "Ridge tiles")
+        edge = [q[2] for f in bare["faces"] for q in f["outer"] if abs(abs(q[1] - run["a"][1]) - 0.125) < 1e-4]
         self.assertGreaterEqual(min(edge), z((0.0, min(ys))) - 1e-4)  # its edges on the tiles, not in them
 
     def test_at_a_hipped_end_the_hips_meet_on_the_ridges_line_and_stop_where_it_ends(self):
@@ -556,7 +558,11 @@ class Ridge(unittest.TestCase):
                 self.assertAlmostEqual(max(xs("Ridge tiles")), hi + t, places=6)
                 cap = [q for f in tile["faces"] for q in f["outer"] if q[0] > hi + t - 1e-6]
                 z = [q[2] for q in cap]
-                self.assertGreater(max(z) - min(z), cr.DEFAULT_RIDGE["width"] / 2 - 1e-3)  # the whole end, crown to edges
+                bare = dict(st, ridge=dict(cr.DEFAULT_RIDGE, fixing="mortar"))  # the same tile, its ends open
+                body = [q[2] for p in cr.ridge_parts(bare) if p["name"] == "Ridge tiles" for f in p["faces"] for q in f["outer"]]
+                self.assertGreater(max(z) - min(z), cr.DEFAULT_RIDGE["width"] / 2 + 0.03)  # crown to edges, and down over the tiles
+                self.assertLess(min(z), min(body) - 0.03)
+                self.assertEqual(len({q for q in cap if abs(q[2] - min(z)) < 1e-6}), 2)  # a straight foot across
                 self.assertAlmostEqual(max(xs("Ridge batten")), hi, places=6)  # the batten up to the verge, behind it
             else:  # filled with mortar, the bed stopping behind the fill
                 ends = [p for p in parts if p["name"] == "Ridge end"]

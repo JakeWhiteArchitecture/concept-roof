@@ -91,7 +91,8 @@ resting on the tiles either side. A **dry ridge** sits on a 50 x 38 mm timber ri
 **mortar bedded** ridge sits on solid mortar filling the tile down to the tiles either side (or, set on the Build-up
 step, on a bed under each edge, 75 mm in from the edge); cut by a section, the mortar shows a sand stipple. A ridge runs out to the verges
 (over a gablet, out to its verge too), and its open end is closed there: a dry ridge's like a closed-end ridge tile,
-an end the tile's thickness proud of the verge over its own curve, one piece with the tile; a bedded one's with mortar. Where runs meet (a hipped end, an L's corner, a T) the tiles are **mitred three ways**: every tile's axis passes
+an end the tile's thickness proud of the verge, over its own curve and hanging down over the verge to the foot of the
+tiles, straight across, one piece with the tile; a bedded one's with mortar. Where runs meet (a hipped end, an L's corner, a T) the tiles are **mitred three ways**: every tile's axis passes
 through one point over the meeting, so each pair meets edge to edge on the plane between them and no saddle is
 needed. The hips rest on the tiles and the ridge is lifted to meet them (about 30 mm at 40°, on a dry ridge's
 brackets or a deeper bed). A mortar bedded ridge can instead be laid **over the hips**: the hips are mitred
@@ -123,7 +124,7 @@ fixing, on the Build-up step.
 
 | A ridge's end at a verge | A mortar bedded ridge laid over the hips |
 |---|---|
-| ![A dry ridge's end at a gable's verge: closed over the tile's curve, the tile's thickness proud of the verge](docs/ridge-verge-end.png) | ![The last ridge tile, 600 mm long, tipped up 10° over the two mitred hips, their tops cut down under it](docs/ridge-over-the-hips.png) |
+| ![A dry ridge's end at a gable's verge: closed over the tile's curve and hanging down over the verge, the tile's thickness proud of it](docs/ridge-verge-end.png) | ![The last ridge tile, 600 mm long, tipped up 10° over the two mitred hips, their tops cut down under it](docs/ridge-over-the-hips.png) |
 
 ### Overhangs on the plan
 

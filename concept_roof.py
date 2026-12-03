@@ -3331,19 +3331,21 @@ def ridge_parts(st: dict, colors: dict | None = None) -> list[dict]:
             merged = _merge_at(block, beds[0], [bed["back"]]) if block and solid_bed and len(beds) == 1 else None
             for shell in [merged] if merged else beds + [block] if block else beds:
                 out.append(part("Ridge mortar", "Mortar", shell))
-        # a dry ridge's end caps, the tile's thickness proud of its end and over its own curve: at a verge down to the
-        # tiles (a closed-end ridge tile), at a hip's foot down over the tiles' depth too; each one piece with the tile
+        # a dry ridge's end caps, the tile's thickness proud of its end, over its own curve and down over the tiles'
+        # depth: at a verge with a straight foot across, at a hip's foot following the tiles' underside; each one piece
+        # with the tile
         hc = _tile_centre(plan, m) if h0 is None else h0
         r_out = ridge["width"] / 2
         curve = [(r_out * math.cos(a), hc + r_out * math.sin(a)) for a in arcs[0]]  # right to left
+        depth = top["thickness"] * math.sqrt(1 + m * m)  # the top layer's depth, across the run
         ends_capped = []
         for e, c in enumerate((cut0, cut1)):
             if dry and c["verge"]:
-                ends_capped.append((e, c["planes"], 0.0))
+                ends_capped.append((e, c["planes"], [(-r_out, -r_out * m - depth), (r_out, -r_out * m - depth)]))
             elif cap and e == run["foot"]:
-                ends_capped.append((e, c["planes"], top["thickness"] * math.sqrt(1 + m * m)))
-        for e, planes, depth in ends_capped:
-            section = curve + [(-r_out, -r_out * m - depth), (0.0, -depth), (r_out, -r_out * m - depth)]
+                ends_capped.append((e, c["planes"], [(-r_out, -r_out * m - depth), (0.0, -depth), (r_out, -r_out * m - depth)]))
+        for e, planes, foot in ends_capped:
+            section = curve + foot
             section = [p for i, p in enumerate(section) if math.dist(p, section[i - 1]) > 1e-7]
             inner = _end([(tuple(-x for x in n), -off) for n, off in planes], union=True)
             outer = _end([(n, off + ridge["thickness"]) for n, off in planes])
