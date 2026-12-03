@@ -259,6 +259,7 @@ KNOWN = {
         "octagon", "chamfered-gabled", "rounded-corners", "bow-front")},
     **{f"shape-{s}": "L-05" for s in (  # Lapin's preview names hips verges where many meet at a point: refused
         "hexagon", "hexagon-default", "circle", "circle-plywood-28")},
+    "shape-thin-wing": "L-18",  # Lapin's preview names the wing's ridge a break: refused
 }
 
 
