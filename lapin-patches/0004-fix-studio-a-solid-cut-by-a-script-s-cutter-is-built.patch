@@ -1,0 +1,280 @@
+From 84f5de9819513eb457a586b4a310b5b88f7d7d78 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Thu, 3 Dec 2026 14:10:39 +0000
+Subject: [PATCH] fix(studio): a solid cut by a script's cutter is built again
+ only for its own view's shapes
+
+A Studio solid read the shapes on its view through the whole IfcAnnotation class, and its hole search
+listed every Studio solid's profile, so each new draft or cutter anywhere rebuilt every wall cut before it,
+with all its booleans: a script's cuts cost grew with their square (a roof of 120 cuts took about 5 minutes).
+
+- The store keeps a stamp and an index of the annotations per view (ViewAnnotations, `inview:<id>`);
+  IModelView.AnnotationsOn reads them, TrackingView notes the view's key, and an edit touches the views an
+  annotation was and is on. Drafts.On reads through it.
+- Sketches.HoleOutlines lists the other solids' profiles only when some outline lies inside the profile.
+
+Test: a cut drawn on another view leaves a wall cut before it alone; a hole drawn on its own view rebuilds it.
+---
+ engine/src/Model/Lapin.Model/ModelStore.cs    | 25 +++++++++++++++-
+ .../src/Model/Lapin.Model/ViewAnnotations.cs  | 25 ++++++++++++++++
+ .../Drafting/Lapin.Drafting/Cad/Drafts.cs     |  3 +-
+ .../Modules/Studio/Lapin.Studio/Sketches.cs   | 14 +++++++--
+ .../Studio/Lapin.Studio/StudioModule.Exact.cs |  2 +-
+ .../Lapin.Studio/StudioModule.Geometry.cs     |  2 +-
+ .../Studio/Lapin.Studio/StudioModule.cs       |  2 +-
+ engine/src/Platform/Lapin.Platform/Session.cs |  3 ++
+ .../Platform/Lapin.Platform/TrackingView.cs   |  2 ++
+ .../Lapin.Engine.Tests/StudioEditorTests.cs   | 29 +++++++++++++++++++
+ 10 files changed, 100 insertions(+), 7 deletions(-)
+ create mode 100644 engine/src/Model/Lapin.Model/ViewAnnotations.cs
+
+diff --git a/engine/src/Model/Lapin.Model/ModelStore.cs b/engine/src/Model/Lapin.Model/ModelStore.cs
+index 4936717..2d0dd34 100644
+--- a/engine/src/Model/Lapin.Model/ModelStore.cs
++++ b/engine/src/Model/Lapin.Model/ModelStore.cs
+@@ -11,6 +11,8 @@ public interface IModelView
+     IEnumerable<Entity> AnyOrder => Entities;
+     IEnumerable<Relation> Relations { get; }
+     IEnumerable<Entity> OfClass(string @class);
++    /// <summary>The annotations drawn on a view, in creation order (<see cref="ViewAnnotations"/>: a build reading them depends on that view alone).</summary>
++    IEnumerable<Entity> AnnotationsOn(string viewId) => OfClass(IfcClass.Annotation).Where(e => e.Str("viewId") == viewId);
+     /// <summary>The relationships <paramref name="id"/> takes part in, relating or related, in creation order.</summary>
+     IEnumerable<Relation> RelationsOf(string id, string? relationClass = null);
+     /// <summary>The relationships <paramref name="id"/> is related by (among their related, not relating), in creation order: an element's storey's, its type's.</summary>
+@@ -71,6 +73,8 @@ public sealed class ModelStore : IModelView
+     readonly Dictionary<string, (ulong A, ulong B)> _classStamp = [];
+     // Per cell of PlaceCells, the elements in it.
+     readonly Dictionary<string, HashSet<string>> _inCell = [];
++    // Per view, the annotations drawn on it (ViewAnnotations).
++    readonly Dictionary<string, HashSet<string>> _inView = [];
+     static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Relation, object> _relationVersions = [];
+     static long _relationVersion;
+ 
+@@ -120,6 +124,8 @@ public sealed class ModelStore : IModelView
+             return key == "class:*" ? null : _classStamp.GetValueOrDefault(key[(key.IndexOf(':') + 1)..]);
+         // The elements along an axis lying in a cell (PlaceCells), kept under the cell's own key.
+         if (PlaceCells.IsKey(key)) return _classStamp.GetValueOrDefault(key);
++        // The annotations drawn on a view (ViewAnnotations), kept under the view's own key.
++        if (ViewAnnotations.IsKey(key)) return _classStamp.GetValueOrDefault(key);
+         if (key.Contains(':')) return null;
+         if (_entities.TryGetValue(key, out var e)) return ((ulong)e.Version, Mix2((ulong)e.Version));
+         if (_relations.TryGetValue(key, out var rel)) { var v = VersionOf(rel) + (1UL << 62); return (v, Mix2(v)); }
+@@ -152,8 +158,25 @@ public sealed class ModelStore : IModelView
+             if (ids.Count == 0) { _inCell.Remove(cell); _classStamp.Remove(cell); }
+             else _classStamp[cell] = (ca - px, cb - py);
+         }
++        // The view an annotation is drawn on: its stamp, a sum over its annotations' versions, and its annotations.
++        if (ViewAnnotations.ViewOf(e) is { } view)
++        {
++            var key = ViewAnnotations.Key(view);
++            var (va, vb) = _classStamp.GetValueOrDefault(key);
++            if (!_inView.TryGetValue(view, out var ids)) _inView[view] = ids = [];
++            if (sign > 0) { _classStamp[key] = (va + x, vb + y); ids.Add(e.Id); }
++            else
++            {
++                ids.Remove(e.Id);
++                if (ids.Count == 0) { _inView.Remove(view); _classStamp.Remove(key); }
++                else _classStamp[key] = (va - x, vb - y);
++            }
++        }
+     }
+ 
++    public IEnumerable<Entity> AnnotationsOn(string viewId) =>
++        _inView.TryGetValue(viewId, out var ids) ? ids.Select(id => _entities[id]).OrderBy(e => _order[e.Id]) : [];
++
+     /// <summary>The ids of the elements in a cell (<see cref="PlaceCells"/>), in no order.</summary>
+     public IReadOnlyCollection<string> InCell(string cell) => _inCell.TryGetValue(cell, out var ids) ? ids : [];
+ 
+@@ -234,7 +257,7 @@ public sealed class ModelStore : IModelView
+ 
+     internal void Clear()
+     {
+-        _entities.Clear(); _relations.Clear(); _order.Clear(); _byClass.Clear(); _touching.Clear(); _relatedIn.Clear(); _classStamp.Clear(); _inCell.Clear();
++        _entities.Clear(); _relations.Clear(); _order.Clear(); _byClass.Clear(); _touching.Clear(); _relatedIn.Clear(); _classStamp.Clear(); _inCell.Clear(); _inView.Clear();
+         _next = 0;
+         Revision++;
+     }
+diff --git a/engine/src/Model/Lapin.Model/ViewAnnotations.cs b/engine/src/Model/Lapin.Model/ViewAnnotations.cs
+new file mode 100644
+index 0000000..2a8b1e0
+--- /dev/null
++++ b/engine/src/Model/Lapin.Model/ViewAnnotations.cs
+@@ -0,0 +1,25 @@
++namespace Lapin.Model;
++
++/// <summary>
++/// The annotations drawn on one view (a draft, a sketch's lines: an <see cref="IfcClass.Annotation"/> with a <c>viewId</c>), read under
++/// the view's own key instead of the class's: a solid built from the shapes on its view (a Studio extrusion, the holes in its profile)
++/// is built again only when a shape on that view comes, changes or goes, not on every shape drawn anywhere. Without it every cut a
++/// script made rebuilt every solid cut before it, with all its booleans, so a roof of a few hundred cuts took minutes.
++/// The store keeps a stamp per view (<see cref="ModelStore.ReadStamp"/>: a sum over its annotations' versions, back to what it was on
++/// an undo) and an edit touches the views an annotation was and is on.
++/// </summary>
++public static class ViewAnnotations
++{
++    const string Prefix = "inview:";
++
++    public static bool IsKey(string key) => key.StartsWith(Prefix, StringComparison.Ordinal);
++
++    /// <summary>The key of the annotations on <paramref name="viewId"/>.</summary>
++    public static string Key(string viewId) => Prefix + viewId;
++
++    /// <summary>The view an entity is drawn on, if it is an annotation on one.</summary>
++    public static string? ViewOf(Entity? e) => e is { Class: IfcClass.Annotation } && e.Str("viewId") is { Length: > 0 } v ? v : null;
++
++    /// <summary>The key an entity's edit touches, if it is an annotation on a view.</summary>
++    public static string? KeyOf(Entity? e) => ViewOf(e) is { } v ? Key(v) : null;
++}
+diff --git a/engine/src/Modules/Drafting/Lapin.Drafting/Cad/Drafts.cs b/engine/src/Modules/Drafting/Lapin.Drafting/Cad/Drafts.cs
+index 46d12bd..fb367d5 100644
+--- a/engine/src/Modules/Drafting/Lapin.Drafting/Cad/Drafts.cs
++++ b/engine/src/Modules/Drafting/Lapin.Drafting/Cad/Drafts.cs
+@@ -94,8 +94,9 @@ public static class Drafts
+         ctx.Replace(project.With(attrs: attrs));
+     }
+ 
++    /// <summary>The shapes drafted on a view, read under the view's own key (<see cref="ViewAnnotations"/>): what is built from them is not built again for a shape drawn on another view.</summary>
+     public static IEnumerable<Entity> On(IModelView m, string viewId) =>
+-        m.OfClass(IfcClass.Annotation).Where(e => e.PredefinedType == Predefined && e.Str("viewId") == viewId);
++        m.AnnotationsOn(viewId).Where(e => e.PredefinedType == Predefined);
+ 
+     public static Shape? ShapeOf(Entity e) => Shape.From(e.Attrs["shape"]);
+ 
+diff --git a/engine/src/Modules/Studio/Lapin.Studio/Sketches.cs b/engine/src/Modules/Studio/Lapin.Studio/Sketches.cs
+index 760df6e..4467526 100644
+--- a/engine/src/Modules/Studio/Lapin.Studio/Sketches.cs
++++ b/engine/src/Modules/Studio/Lapin.Studio/Sketches.cs
+@@ -90,12 +90,22 @@ public static class Sketches
+     public static List<(string Id, IReadOnlyList<Vec2> Loop)> Holes(IModelView m, Entity profile, IReadOnlyCollection<string> profiles) =>
+         HoleOutlines(m, profile, profiles).Select(h => (h.Ids[0], h.Loop)).ToList();
+ 
+-    public static List<Outline> HoleOutlines(IModelView m, Entity profile, IReadOnlyCollection<string> profiles)
++    public static List<Outline> HoleOutlines(IModelView m, Entity profile, IReadOnlyCollection<string> profiles) => HoleOutlines(m, profile, () => profiles);
++
++    /// <summary>
++    /// The same, listing the other solids' profiles only when some outline lies inside this one: listing them reads every solid
++    /// of the module's classes, so a solid read that way was built again whenever any other was made (a script's every cut
++    /// rebuilt every wall cut before it).
++    /// </summary>
++    public static List<Outline> HoleOutlines(IModelView m, Entity profile, Func<IReadOnlyCollection<string>> profiles)
+     {
+         var all = Closed(m, profile.Str("viewId") ?? "");
+         var outer = all.FirstOrDefault(x => x.Ids.Contains(profile.Id));
+         if (outer == null) return [];
+-        var candidates = all.Where(x => x != outer && !x.Ids.Any(profiles.Contains) && x.Loop.All(p => Polygon2.Contains(outer.Loop, p))).ToList();
++        var inside = all.Where(x => x != outer && x.Loop.All(p => Polygon2.Contains(outer.Loop, p))).ToList();
++        if (inside.Count == 0) return [];
++        var taken = profiles();
++        var candidates = inside.Where(x => !x.Ids.Any(taken.Contains)).ToList();
+         return candidates.Where(c => !candidates.Any(o => o != c && Math.Abs(Polygon2.SignedArea(o.Loop)) > Math.Abs(Polygon2.SignedArea(c.Loop)) && c.Loop.All(p => Polygon2.Contains(o.Loop, p)))).ToList();
+     }
+ }
+diff --git a/engine/src/Modules/Studio/Lapin.Studio/StudioModule.Exact.cs b/engine/src/Modules/Studio/Lapin.Studio/StudioModule.Exact.cs
+index 5bd1ed1..c9c7420 100644
+--- a/engine/src/Modules/Studio/Lapin.Studio/StudioModule.Exact.cs
++++ b/engine/src/Modules/Studio/Lapin.Studio/StudioModule.Exact.cs
+@@ -112,7 +112,7 @@ public sealed partial class StudioModule
+     {
+         if (Sketches.OutlineOf(m, profile) is not { } outline || ExactProfiles.Of(m, outline) is not { } outer) return null;
+         var loops = new List<IReadOnlyList<ExactSeg>> { ExactProfiles.Placed(outer, world) };
+-        foreach (var h in Sketches.HoleOutlines(m, profile, ProfileIds(m)))
++        foreach (var h in Sketches.HoleOutlines(m, profile, () => ProfileIds(m)))
+         {
+             if (ExactProfiles.Of(m, h) is not { } hole) return null;
+             loops.Add(ExactProfiles.Placed(hole, world));
+diff --git a/engine/src/Modules/Studio/Lapin.Studio/StudioModule.Geometry.cs b/engine/src/Modules/Studio/Lapin.Studio/StudioModule.Geometry.cs
+index 5f967e3..05127fb 100644
+--- a/engine/src/Modules/Studio/Lapin.Studio/StudioModule.Geometry.cs
++++ b/engine/src/Modules/Studio/Lapin.Studio/StudioModule.Geometry.cs
+@@ -153,7 +153,7 @@ public sealed partial class StudioModule
+         var outer2 = outline.Loop;
+         var (plane, planeProblem) = PlaneOfSketch(m, services, profile);
+         if (plane == null) return (null, null, planeProblem);
+-        var holes2 = Sketches.HoleOutlines(m, profile, ProfileIds(m)).Select(h => h.Loop).ToList();
++        var holes2 = Sketches.HoleOutlines(m, profile, () => ProfileIds(m)).Select(h => h.Loop).ToList();
+         if (inner != null)
+         {
+             if (Solids.Inset(outer2, inner.By) is not { } io) return (null, null, "the walls are too thick for the outline.");
+diff --git a/engine/src/Modules/Studio/Lapin.Studio/StudioModule.cs b/engine/src/Modules/Studio/Lapin.Studio/StudioModule.cs
+index 79bd19c..4bf375d 100644
+--- a/engine/src/Modules/Studio/Lapin.Studio/StudioModule.cs
++++ b/engine/src/Modules/Studio/Lapin.Studio/StudioModule.cs
+@@ -538,7 +538,7 @@ public sealed partial class StudioModule : ILapinModule, IGeometryFilter
+         if (e.Str("operation") == SubDOperation) return (0, 0, 0, e.Num("thickness"));
+         var outer = profile != null ? Sketches.OutlineOf(m, profile)?.Loop : null;
+         if (outer == null) return (0, 0, 0, 0);
+-        var holes = Sketches.Holes(m, profile!, ProfileIds(m));
++        var holes = Sketches.HoleOutlines(m, profile!, () => ProfileIds(m));
+         var section = Math.Abs(Polygon2.SignedArea(outer)) - holes.Sum(h => Math.Abs(Polygon2.SignedArea(h.Loop)));
+         var (w, h) = (outer.Max(p => p.X) - outer.Min(p => p.X), outer.Max(p => p.Y) - outer.Min(p => p.Y));
+         var along = e.Str("operation") switch
+diff --git a/engine/src/Platform/Lapin.Platform/Session.cs b/engine/src/Platform/Lapin.Platform/Session.cs
+index 0ce91fa..a0633e7 100644
+--- a/engine/src/Platform/Lapin.Platform/Session.cs
++++ b/engine/src/Platform/Lapin.Platform/Session.cs
+@@ -994,6 +994,9 @@ public sealed partial class Session
+         {
+             if (c.Before != null) touched.Add(TrackingView.ClassKey(c.Before.Class));
+             if (c.After != null) touched.Add(TrackingView.ClassKey(c.After.Class));
++            // The views an annotation was and is drawn on (ViewAnnotations): what is built from that view's shapes is built again.
++            if (ViewAnnotations.KeyOf(c.Before) is { } wasOn) touched.Add(wasOn);
++            if (ViewAnnotations.KeyOf(c.After) is { } isOn) touched.Add(isOn);
+             // Where an element along an axis was and is, when it moved (PlaceCells: not for a name changed): what reads round it is built again.
+             if (PlaceCells.Moved(c.Before, c.After))
+             {
+diff --git a/engine/src/Platform/Lapin.Platform/TrackingView.cs b/engine/src/Platform/Lapin.Platform/TrackingView.cs
+index 00a39f3..d1b574c 100644
+--- a/engine/src/Platform/Lapin.Platform/TrackingView.cs
++++ b/engine/src/Platform/Lapin.Platform/TrackingView.cs
+@@ -25,6 +25,8 @@ sealed class TrackingView(IModelView inner) : IModelView
+     public IEnumerable<Entity> Entities { get { Read.Add("class:*"); return inner.Entities; } }
+     public IEnumerable<Relation> Relations { get { Read.Add("class:*"); return inner.Relations; } }
+     public IEnumerable<Entity> OfClass(string @class) { Read.Add(ClassKey(@class)); return inner.OfClass(@class); }
++    /// <summary>The annotations on a view, under the view's own key (<see cref="ViewAnnotations"/>), not the class's.</summary>
++    public IEnumerable<Entity> AnnotationsOn(string viewId) { Read.Add(ViewAnnotations.Key(viewId)); return inner.AnnotationsOn(viewId); }
+     /// <summary>A class's entities under a narrower key than the class's: what reads them says itself what it depends on.</summary>
+     public IEnumerable<Entity> OfClassUnder(string @class, string key) { Read.Add(key); return inner.OfClass(@class); }
+     /// <summary>The key touched when an element of a class gets, changes or loses its own cut priority.</summary>
+diff --git a/engine/tests/Lapin.Engine.Tests/StudioEditorTests.cs b/engine/tests/Lapin.Engine.Tests/StudioEditorTests.cs
+index ab7e660..2d7f3b2 100644
+--- a/engine/tests/Lapin.Engine.Tests/StudioEditorTests.cs
++++ b/engine/tests/Lapin.Engine.Tests/StudioEditorTests.cs
+@@ -241,6 +241,35 @@ public class StudioEditorTests
+         Assert.Equal(before - 1 * 0.3 * 1, Vol(f, wall), 6);
+     }
+ 
++    [Fact]
++    public void A_cut_drawn_on_another_view_leaves_a_wall_cut_before_it_alone()
++    {
++        // A wall cut by a solid drawn on one plan, then another wall 40 m away cut by one drawn on another plan (as a script cutting
++        // wall after wall does): the first wall is not built again, so many cuts cost each its own and not all those before it.
++        var f = F();
++        var type = f.Type("Block", ("Concrete", 0.3, true));
++        var (planA, planB) = (Plan(f), Plan(f));
++        var a = f.Wall(0, 0, 4, 0, type);
++        var b = f.Wall(40, 0, 44, 0, type);
++        var full = Vol(f, a);
++        f.Run("studio.extrude", new JsonObject { ["profileId"] = Draw(f, planA, Rect(1, -1, 2, 1)), ["depth"] = 1, ["cut"] = new JsonArray(a) });
++        Assert.Equal(full - 0.3, Vol(f, a), 6);
++        var drawn = f.RunDiff("drafting.draw", new JsonObject { ["viewId"] = planB, ["shape"] = Rect(41, -1, 42, 1) });
++        Assert.DoesNotContain(drawn.Render, r => r.NodeId == a);
++        var profile = f.Model.OfClass(IfcClass.Annotation).Last().Id;
++        var cut = f.RunDiff("studio.extrude", new JsonObject { ["profileId"] = profile, ["depth"] = 1, ["cut"] = new JsonArray(b) });
++        Assert.DoesNotContain(cut.Render, r => r.NodeId == a);
++        Assert.Contains(cut.Render, r => r.NodeId == b);
++        Assert.Equal(full - 0.3, Vol(f, b), 6);
++        // A shape drawn on the first wall's plan, inside its cutter's profile, is a hole in the cutter: that wall is built again, less cut.
++        var hole = f.RunDiff("drafting.draw", new JsonObject { ["viewId"] = planA, ["shape"] = Rect(1.25, -0.5, 1.75, 0.5) });
++        Assert.Contains(hole.Render, r => r.NodeId == a);
++        Assert.Equal(full - 0.15, Vol(f, a), 6);
++        // Undone, it is as it was.
++        f.Session.Undo();
++        Assert.Equal(full - 0.3, Vol(f, a), 6);
++    }
++
+     [Fact]
+     public void A_profile_of_lines_and_an_arc_meeting_end_to_end_is_closed()
+     {
+-- 
+2.43.0
+
