@@ -1925,6 +1925,11 @@ def slopes_from_lines(outline: list, kinds: list[str], eaves: list, lines: list[
                     elif not edges or edges[-1].get("edge") != data[1] or edges[-1]["kind"] != data[0]:
                         edges.append({"kind": data[0], "edge": data[1]})
                 eave = next((e["edge"] for e in edges if e["kind"] == "eave"), None)
+                for e in edges:  # one slope rises from one line of eaves: two edges not in line need a line between
+                    if e["kind"] == "eave" and e["edge"] != eave and not _in_line(outline, eave, e["edge"]):
+                        o = outline[(eave + 1) % len(outline)] if (eave + 1) % len(outline) == e["edge"] else outline[eave]
+                        raise ConceptRoofError(f"Lapin's roof gives no hip or valley from the corner at ({o[0]:.3f}, "
+                                               f"{o[1]:.3f}): the slopes of two edges would be one. Redraw the roof sketch.")
                 if eave is None:  # a half hip's hip slope: it rises from its raised eave
                     up = next((e["edge"] for e in edges if e["kind"] == "raised"), None)
                     if up is not None:
@@ -1957,6 +1962,17 @@ def slopes_from_lines(outline: list, kinds: list[str], eaves: list, lines: list[
         else:
             merged.append({"eave": eave, "loops": loops})
     return _exact_junctions(outline, merged)
+
+
+def _in_line(outline: list, j: int, k: int) -> bool:
+    """Whether outline edges j and k lie on one line, facing the same way."""
+    n = len(outline)
+    a, b = outline[j], outline[(j + 1) % n]
+    c, d = outline[k], outline[(k + 1) % n]
+    dx, dy = b[0] - a[0], b[1] - a[1]
+    size = math.hypot(dx, dy)
+    return all(abs((q[0] - a[0]) * dy - (q[1] - a[1]) * dx) / size < 1e-4 for q in (c, d)) and \
+        (d[0] - c[0]) * dx + (d[1] - c[1]) * dy > 0
 
 
 def _exact_junctions(outline: list, slopes: list[dict]) -> list[dict]:

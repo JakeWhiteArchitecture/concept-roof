@@ -255,9 +255,10 @@ COLUMNS = ["check", "closed", "volume", "ridge", "walls", "poke", "plates", "reb
 KNOWN = {
     "plan-turned-25": "L-02",  # a wall cut fails in some cutter orders
     "ridge-over-T-half": "L-02",  # its rebuild: the same with the ridge off
-    **{f"shape-{s}": "L-05" for s in (  # hipped polygon and curved plans: not closed
-        "hexagon", "hexagon-default", "chamfered-corner", "chamfered-gabled", "circle", "circle-plywood-28", "apse",
-        "apse-gabled", "bay-curved", "rounded-corners", "bow-front")},
+    **{f"shape-{s}": "L-02" for s in (  # the roof closes; a wall cut Lapin cannot make (not yet reduced)
+        "octagon", "chamfered-gabled", "rounded-corners", "bow-front")},
+    **{f"shape-{s}": "L-05" for s in (  # Lapin's preview names hips verges where many meet at a point: refused
+        "hexagon", "hexagon-default", "circle", "circle-plywood-28")},
 }
 
 

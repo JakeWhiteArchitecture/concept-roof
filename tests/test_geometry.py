@@ -919,6 +919,16 @@ class Plans(unittest.TestCase):
         st["base"]["lines"] = [x for x in lines if x["kind"] in ("ridge", "hip", "valley")]
         self.assertRegex(" ".join(cr.check(st)), "do not meet")
 
+    def test_a_corner_with_no_hip_is_refused_not_built_as_one_slope_over_two_edges(self):
+        # Lapin's preview names some hips verges (a hexagon's, where six meet at a point): without them the slopes of two
+        # edges were one piece, built as one plane rising from one of them. Here the pentagon's hip from (5, 9.36) left out.
+        pv = PLANS["pentagon"]
+        lines = [x for x in pv["lines"] if not (x["kind"] == "hip" and 5.0 in (x["a"][0], x["b"][0]) and
+                                                9.36 < max(x["a"][1], x["b"][1]) < 9.37)]
+        self.assertEqual(len(lines), len(pv["lines"]) - 1)
+        with self.assertRaisesRegex(cr.ConceptRoofError, r"no hip or valley from the corner at \(5\.000, 9\.000\)"):  # the plan's corner
+            cr.slopes_from_lines(pv["outline"], pv["kinds"], pv["eaves"], lines)
+
     def test_an_irregular_pentagon_roof_closes_as_lapin_takes_it(self):
         # Lapin gives the hips' junctions to 0.1 mm: each slope put a junction at a height of its own, so the layers did not
         # close there; each is now where the slopes' planes meet. Its two hips between junctions reach no eaves, so they
