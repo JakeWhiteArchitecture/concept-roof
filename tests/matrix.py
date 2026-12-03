@@ -16,7 +16,8 @@ and checked the same way:
     python tests/matrix.py --list                the cases' names
     python tests/matrix.py --csv out.csv         also write the results
 
-Cases that fail on a known problem in Lapin (KNOWN, by its register ID) are marked with the ID and not counted as failures.
+Cases held up by a problem in Lapin itself (KNOWN, by its register ID) are marked with the ID, not counted against
+Concept Roof.
 
 Lapin must be running (LAPIN_PORT), with lapinbim on the path and Solid Operations installed.
 """
@@ -250,16 +251,13 @@ def run(k: dict) -> dict:
 COLUMNS = ["check", "closed", "volume", "ridge", "walls", "poke", "plates", "rebuild", "time"]
 
 
-# Cases known to fail on a problem in Lapin, by its ID in the Lapin issues register: still run and shown, marked with the
-# ID, but not counted as new failures. A known case that passes is reported, so its entry (and the workaround) can go.
+# Cases held up by a problem in Lapin itself, by its ID in the Lapin issues register: still run and shown, marked with the
+# ID, but not counted against Concept Roof. One that passes is reported, so its entry (and any workaround) can go.
 KNOWN = {
     "plan-turned-25": "L-02",  # a wall cut fails in some cutter orders
     "ridge-over-T-half": "L-02",  # its rebuild: the same with the ridge off
     **{f"shape-{s}": "L-02" for s in (  # the roof closes; a wall cut Lapin cannot make (not yet reduced)
         "octagon", "chamfered-gabled", "rounded-corners", "bow-front")},
-    **{f"shape-{s}": "L-05" for s in (  # Lapin's preview names hips verges where many meet at a point: refused
-        "hexagon", "hexagon-default", "circle", "circle-plywood-28")},
-    "shape-thin-wing": "L-18",  # Lapin's preview names the wing's ridge a break: refused
 }
 
 
@@ -270,7 +268,7 @@ def failed(row) -> bool:
 def flag(row) -> str:
     known = KNOWN.get(row["case"])
     if failed(row):
-        return f"  << known {known}" if known else "  <<"
+        return f"  (Lapin {known})" if known else "  <<"
     return f"  passes now: is {known} fixed?" if known else ""
 
 
@@ -294,14 +292,14 @@ def main(argv):
         for c in COLUMNS:
             if str(row[c]).startswith("FAIL") and " " in str(row[c]):
                 print(f"{'':32}{c}: {row[c]}", flush=True)
-    bad = [r for r in rows if failed(r) and r["case"] not in KNOWN]
+    bad = [r for r in rows if failed(r) and r["case"] not in KNOWN]  # Concept Roof's own
     known = [r for r in rows if failed(r) and r["case"] in KNOWN]
     fixed = [r for r in rows if not failed(r) and r["case"] in KNOWN]
     print(f"\n{len(rows)} cases, {len(bad)} with a new failure" + (": " + ", ".join(r["case"] for r in bad) if bad else ""))
     if known:
-        print(f"{len(known)} known to fail on Lapin: " + ", ".join(f"{r['case']} ({KNOWN[r['case']]})" for r in known))
+        print(f"{len(known)} held up by Lapin: " + ", ".join(f"{r['case']} ({KNOWN[r['case']]})" for r in known))
     if fixed:
-        print(f"{len(fixed)} known to fail now pass: " + ", ".join(f"{r['case']} ({KNOWN[r['case']]})" for r in fixed))
+        print(f"{len(fixed)} that Lapin held up now pass: " + ", ".join(f"{r['case']} ({KNOWN[r['case']]})" for r in fixed))
     if out_csv:
         with open(out_csv, "w", newline="") as f:
             w = csv.DictWriter(f, fieldnames=["case"] + COLUMNS + ["note"])

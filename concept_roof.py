@@ -1547,7 +1547,7 @@ def plan_layer_shells(st: dict, i: int) -> list[list[dict]]:
         for e in (e for loop in slope["loops"] for e in loop):
             if e["kind"] == "line" and e.get("line") in ("hip", "valley"):
                 key = frozenset((tuple(round(c, 4) for c in e["a"]), tuple(round(c, 4) for c in e["b"])))
-                if key not in done:
+                if key not in done and math.dist(e["a"], e["b"]) > 1e-6:
                     done.add(key)
                     whole = merge_on_face(whole, None, e["a"], (e["b"][0] - e["a"][0], e["b"][1] - e["a"][1]), join=False)
     return ([whole] if whole else []) + shells
@@ -1880,11 +1880,14 @@ def slopes_from_lines(outline: list, kinds: list[str], eaves: list, lines: list[
                 segments.append((vid(pa), vid(pb), (kind, k)))
         else:
             segments.append((vid(eaves[k]), vid(eaves[(k + 1) % n]), (base, k)))
-    for line in lines:
-        if line.get("kind") in ("ridge", "hip", "valley", "gablet"):
-            a, b = vid(line["a"]), vid(line["b"])
-            if a != b:
-                segments.append((a, b, ("line", line["kind"], line.get("end"))))
+    taken = set()
+    for line in lines:  # every line inside the outline, whatever Lapin calls it (what it is, the slopes say: _line_kinds)
+        a, b = vid(line["a"]), vid(line["b"])
+        if a == b or frozenset((a, b)) in taken or _on_outline(eaves, pts[a], pts[b]):
+            continue
+        taken.add(frozenset((a, b)))
+        kind = line.get("kind") if line.get("kind") in ("ridge", "hip", "valley", "gablet") else "hip"
+        segments.append((a, b, ("line", kind, line.get("end"))))
     split = []  # every segment broken where another's end lies on it
     for a, b, data in segments:
         pa, pb = pts[a], pts[b]
@@ -1973,7 +1976,81 @@ def slopes_from_lines(outline: list, kinds: list[str], eaves: list, lines: list[
                 break
         else:
             merged.append({"eave": eave, "loops": loops})
-    return _exact_junctions(outline, merged)
+    # LAPIN-WORKAROUND L-05, L-18: Lapin's preview misnames some lines; each is named from its slopes (_line_kinds). Keep
+    # this even once Lapin is fixed: a roof whose slopes all rise from their own eaves at one pitch is named so exactly.
+    return _exact_junctions(outline, _line_kinds(outline, merged))
+
+
+def _on_outline(eaves: list, p, q) -> bool:
+    """Whether the line from p to q runs along an edge of the eaves' outline (a gable's verge, as Lapin lists it)."""
+    n = len(eaves)
+    for k in range(n):
+        a, b = eaves[k], eaves[(k + 1) % n]
+        dx, dy = b[0] - a[0], b[1] - a[1]
+        size = math.hypot(dx, dy)
+        if size > 1e-9 and all(abs((r[0] - a[0]) * dy - (r[1] - a[1]) * dx) / size < PREVIEW_ROUNDING and
+                               -PREVIEW_ROUNDING < ((r[0] - a[0]) * dx + (r[1] - a[1]) * dy) / size < size + PREVIEW_ROUNDING
+                               for r in (p, q)):
+            return True
+    return False
+
+
+def _line_kinds(outline: list, slopes: list[dict]) -> list[dict]:
+    """Each line between two slopes named from the slopes themselves, not from Lapin's preview (which can call a hip a
+    verge where many meet, or a thin wing's ridge a mansard's break): every slope rises at the one pitch from its own
+    edge of the outline, so where two meet the roof either falls away on both sides (level: a ridge; sloping: a hip) or
+    folds in (a valley). A gablet's lines, and those beside a raised slope, keep their kinds."""
+    sign = 1.0 if signed_area(outline) >= 0 else -1.0
+
+    def inward(k):  # the unit normal into the roof of outline edge k: how fast a slope rising from it climbs, each way
+        a, b = outline[k], outline[(k + 1) % len(outline)]
+        size = math.hypot(b[0] - a[0], b[1] - a[1])
+        return (-sign * (b[1] - a[1]) / size, sign * (b[0] - a[0]) / size)
+    sides: dict = {}  # each line: the slopes on its left (going a to b) and on its right
+    for slope in slopes:
+        for loop in slope["loops"]:
+            for e in loop:
+                if e["kind"] == "line":
+                    key = frozenset((tuple(e["a"]), tuple(e["b"])))
+                    sides.setdefault(key, []).append((slope, e))
+    for pair in sides.values():
+        if len(pair) != 2 or any(sl.get("raised") is not None or e.get("line") == "gablet" for sl, e in pair):
+            continue
+        (left, e), (right, _) = pair
+        na, nb = inward(left["eave"]), inward(right["eave"])
+        a, b = e["a"], e["b"]
+        d = (b[0] - a[0], b[1] - a[1])
+        size = math.hypot(*d)
+        r = (d[1] / size, -d[0] / size)  # across the line, into the right-hand slope
+        falls = (na[0] - nb[0]) * r[0] + (na[1] - nb[1]) * r[1] > 0  # the left slope's plane runs on over the other
+        level = abs(na[0] * d[0] + na[1] * d[1]) < 1e-3 * size
+        kind = ("ridge" if level else "hip") if falls else "valley"
+        for _, edge in pair:
+            edge["line"] = kind
+    return slopes
+
+
+def roof_lines(outline: list, kinds: list[str], eaves: list, lines: list[dict]) -> list[dict]:
+    """Lapin's preview lines inside the outline, each once, named from the slopes either side (_line_kinds)."""
+    slopes = slopes_from_lines(outline, kinds, eaves, lines)
+    pieces = [e for slope in slopes for loop in slope["loops"] for e in loop if e["kind"] == "line"]
+    out, seen = [], set()
+    for line in lines:
+        a, b = line["a"], line["b"]
+        key = frozenset((tuple(round(c, 4) for c in a), tuple(round(c, 4) for c in b)))
+        if math.dist(a, b) < PREVIEW_ROUNDING or key in seen or _on_outline(eaves, a, b):
+            continue
+        seen.add(key)
+        d = (b[0] - a[0], b[1] - a[1])
+        size2 = d[0] ** 2 + d[1] ** 2
+
+        def on(p):  # how far along the line p lies, or None off it
+            t = ((p[0] - a[0]) * d[0] + (p[1] - a[1]) * d[1]) / size2
+            off = abs((p[0] - a[0]) * d[1] - (p[1] - a[1]) * d[0]) / math.sqrt(size2)
+            return t if off < 10 * PREVIEW_ROUNDING and -1e-3 < t < 1 + 1e-3 else None
+        kind = next((e["line"] for e in pieces if on(e["a"]) is not None and on(e["b"]) is not None), line["kind"])
+        out.append({"kind": kind, "a": list(a), "b": list(b)})
+    return out
 
 
 def _in_line(outline: list, j: int, k: int) -> bool:
@@ -2395,9 +2472,8 @@ def sketch_settings(sketch_id: str, wall_ids: list[str] | None = None) -> dict:
     except ConceptRoofError:  # any other plan: cut into slopes along Lapin's ridges, hips and valleys
         st["kinds"] = list(preview.get("kinds") or st["kinds"])  # its own edges' kinds (a hipped trapezoid's eaves all
         # round), which its lines are drawn for: a four-eave sketch is taken as gables and eaves only on a rectangle
-        st["slopes"] = slopes_from_lines(st["outline"], st["kinds"], preview.get("eaves") or [], preview.get("lines") or [])
-        st["lines"] = [{"kind": x["kind"], "a": x["a"], "b": x["b"]} for x in preview.get("lines") or []
-                       if x.get("kind") in ("ridge", "hip", "valley")]
+        st["lines"] = roof_lines(st["outline"], st["kinds"], preview.get("eaves") or [], preview.get("lines") or [])
+        st["slopes"] = slopes_from_lines(st["outline"], st["kinds"], preview.get("eaves") or [], st["lines"])
         st["base"] = {"kinds": list(st["kinds"]), "lines": [dict(x) for x in st["lines"]]}  # as Lapin's roof gave them
         if not st["slopes"]:
             raise ConceptRoofError("Lapin's roof gave no slopes for this outline.")

@@ -864,8 +864,8 @@ def plan_settings(name, walls=False, **changes):
     """A Concept Roof on one of the saved plans, its slopes cut from Lapin's ridges, hips and valleys."""
     pv = PLANS[name]
     st = cr.new_settings(pv["outline"], pv["kinds"], base_z=3.0, storey="storey", pitch=35.0, eaves_overhang=0.3, gable_overhang=0.2)
-    st["slopes"] = cr.slopes_from_lines(pv["outline"], pv["kinds"], pv["eaves"], pv["lines"])
-    st["lines"] = [x for x in pv["lines"] if x["kind"] in ("ridge", "hip", "valley")]
+    st["lines"] = cr.roof_lines(pv["outline"], pv["kinds"], pv["eaves"], pv["lines"])  # as sketch_settings reads them
+    st["slopes"] = cr.slopes_from_lines(pv["outline"], pv["kinds"], pv["eaves"], st["lines"])
     st["base"] = {"kinds": list(st["kinds"]), "lines": [dict(x) for x in st["lines"]]}  # as Lapin's roof gave them
     cr.apply_ends(st)  # the slopes again from the exact outline, as each build does (check)
     st["plate"]["on"] = walls
@@ -903,7 +903,31 @@ class Plans(unittest.TestCase):
 
     def test_slopes_are_read_from_lapins_ridges_hips_and_valleys(self):
         self.assertEqual({name: len(plan_settings(name)["slopes"]) for name in PLANS},
-                         {"L": 4, "L-gables": 4, "L-narrow-wing": 5, "T": 6, "U": 6, "Z": 6, "pentagon": 5})
+                         {"L": 4, "L-gables": 4, "L-narrow-wing": 5, "T": 6, "U": 6, "Z": 6, "pentagon": 5,
+                          "hexagon": 6, "circle": 24, "thin-wing": 7, "octagon": 8})
+
+    def test_each_line_is_named_from_the_slopes_either_side_not_from_lapins_preview(self):
+        """Lapin's preview calls the hexagon's and the circle's hips verges where many meet, the thin wing's ridge a
+        mansard's break, and the U's short hip, from a wing's lower ridge up to the main one, a valley. Every slope rises
+        at the one pitch from its own edge, so where two meet the roof falls away (level: a ridge; sloping: a hip) or folds
+        in (a valley): each is read as what it is, and built."""
+        def kinds(name):
+            return sorted(x["kind"] for x in plan_settings(name)["lines"])
+        self.assertEqual(kinds("hexagon"), ["hip"] * 6)
+        self.assertEqual(kinds("circle"), ["hip"] * 32)
+        self.assertEqual(kinds("thin-wing"), ["hip"] * 6 + ["ridge"] * 3 + ["valley"] * 3)
+        st = plan_settings("thin-wing")
+        self.assertIn({"kind": "ridge", "a": [3.25, 13.25], "b": [3.25, 5.25]}, st["lines"])  # Lapin's "break"
+        st = plan_settings("U")
+        self.assertIn({"kind": "hip", "a": [11.5, 3.5], "b": [11, 3]}, st["lines"])  # Lapin's "valley"
+        for name in ("hexagon", "circle", "thin-wing"):  # and they build: each layer and the ridge closed, as Lapin takes them
+            st = plan_settings(name, walls=True)
+            self.assertEqual(cr.check(st), [])
+            for fixing in ("dry", "mortar"):
+                st["ridge"] = dict(cr.DEFAULT_RIDGE, fixing=fixing)
+                for part in cr.roof_parts(st) + cr.ridge_parts(st):
+                    self.assertEqual(lapin_open_edges(cr.weld(part["faces"])), 0, (name, fixing, part["name"]))
+        self.assertEqual(len(cr.ridge_runs(cr.as_plan(plan_settings("hexagon")))), 6)  # a hip tile up each hip
 
     def test_lines_that_do_not_meet_are_refused_not_built_as_half_a_roof(self):
         # A line stopping short (here a hip, 1 mm off the junction it runs up to) left the slopes either side as one: a
