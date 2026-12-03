@@ -16,6 +16,8 @@ and checked the same way:
     python tests/matrix.py --list                the cases' names
     python tests/matrix.py --csv out.csv         also write the results
 
+Cases that fail on a known problem in Lapin (KNOWN, by its register ID) are marked with the ID and not counted as failures.
+
 Lapin must be running (LAPIN_PORT), with lapinbim on the path and Solid Operations installed.
 """
 
@@ -248,8 +250,26 @@ def run(k: dict) -> dict:
 COLUMNS = ["check", "closed", "volume", "ridge", "walls", "poke", "plates", "rebuild", "time"]
 
 
+# Cases known to fail on a problem in Lapin, by its ID in the Lapin issues register: still run and shown, marked with the
+# ID, but not counted as new failures. A known case that passes is reported, so its entry (and the workaround) can go.
+KNOWN = {
+    "plan-turned-25": "L-02",  # a wall cut fails in some cutter orders
+    "ridge-over-T-half": "L-02",  # its rebuild: the same with the ridge off
+    **{f"shape-{s}": "L-05" for s in (  # hipped polygon and curved plans: not closed
+        "hexagon", "hexagon-default", "chamfered-corner", "chamfered-gabled", "circle", "circle-plywood-28", "apse",
+        "apse-gabled", "bay-curved", "rounded-corners", "bow-front")},
+}
+
+
 def failed(row) -> bool:
     return any(str(row[c]).startswith("FAIL") or "SLOW" in str(row[c]) for c in COLUMNS)
+
+
+def flag(row) -> str:
+    known = KNOWN.get(row["case"])
+    if failed(row):
+        return f"  << known {known}" if known else "  <<"
+    return f"  passes now: is {known} fixed?" if known else ""
 
 
 def main(argv):
@@ -268,12 +288,18 @@ def main(argv):
         row = run(k)
         rows.append(row)
         print(f"{row['case']:30} " + " ".join(f"{str(row[c]).split(' ')[0] or '-':8}" for c in COLUMNS)
-              + (f"  {row['note']}" if row["note"] else "") + ("" if not failed(row) else "  <<"), flush=True)
+              + (f"  {row['note']}" if row["note"] else "") + flag(row), flush=True)
         for c in COLUMNS:
             if str(row[c]).startswith("FAIL") and " " in str(row[c]):
                 print(f"{'':32}{c}: {row[c]}", flush=True)
-    bad = [r for r in rows if failed(r)]
-    print(f"\n{len(rows)} cases, {len(bad)} with a failure" + (": " + ", ".join(r["case"] for r in bad) if bad else ""))
+    bad = [r for r in rows if failed(r) and r["case"] not in KNOWN]
+    known = [r for r in rows if failed(r) and r["case"] in KNOWN]
+    fixed = [r for r in rows if not failed(r) and r["case"] in KNOWN]
+    print(f"\n{len(rows)} cases, {len(bad)} with a new failure" + (": " + ", ".join(r["case"] for r in bad) if bad else ""))
+    if known:
+        print(f"{len(known)} known to fail on Lapin: " + ", ".join(f"{r['case']} ({KNOWN[r['case']]})" for r in known))
+    if fixed:
+        print(f"{len(fixed)} known to fail now pass: " + ", ".join(f"{r['case']} ({KNOWN[r['case']]})" for r in fixed))
     if out_csv:
         with open(out_csv, "w", newline="") as f:
             w = csv.DictWriter(f, fieldnames=["case"] + COLUMNS + ["note"])
