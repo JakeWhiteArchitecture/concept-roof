@@ -100,8 +100,8 @@ half its width past their meeting to cover the mitre, the mortar under it is thi
 their tops cut down to fit under it, as they are on site. Steeper than about 40° a half-round tile cannot rest on its edges, so it
 sits up on the apex with its crown 10 mm clear. A hip runs on to its foot and is cut off flush with the tiles' own eaves
 either side (square to the slope, as the tiles are by default); a half hip's hips stop the same way at the raised eave.
-A dry hip's end is closed by an end cap the tile's thickness proud of those faces, from under the tile down over the
-tiles' depth. A mortar bedded hip's point, where the two faces meet, is rounded off at 60% of the tile's radius. Under its foot the tiles give way to mortar: across to where the tile's underside comes
+A dry hip's end is closed by an end cap the tile's thickness proud of those faces, over the tile's own curve and down
+over the tiles' depth. A mortar bedded hip's point, where the two faces meet, is rounded off at 60% of the tile's radius. Under its foot the tiles give way to mortar: across to where the tile's underside comes
 down on the tiles, from the eaves to 150 mm up under the tile, through the tiles' whole depth, one solid with the bed under the
 tile, the tiles cut back around it. A galvanised hip iron at each foot can be switched on (it is left out at concept stage). Each tile's half circle is
 made of flat strips; where a three-way mitre's crease crosses it, the crease takes a corner of the curve and the strips

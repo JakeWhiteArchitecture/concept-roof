@@ -3334,11 +3334,16 @@ def ridge_parts(st: dict, colors: dict | None = None) -> list[dict]:
                 if shell:
                     out.append(part("Ridge end cap" if dry else "Ridge end", "tile" if dry else "Mortar", shell))
         cap = lay["caps"].get(run["a"] if run["foot"] == 0 else run["b"]) if run["foot"] is not None else None
-        if cap:  # a dry hip's end cap: the face of the mortar a bedded one would have, the tile's thickness proud of it
+        if cap:  # a dry hip's end cap, the tile's thickness proud of its end: over the tile's own curve, down over the tiles' depth
             vee = (cut0, cut1)[run["foot"]]["planes"]
+            hc = _tile_centre(plan, m) if h0 is None else h0
+            r_out = ridge["width"] / 2
+            depth = top["thickness"] * math.sqrt(1 + m * m)
+            curve = [(r_out * math.cos(a), hc + r_out * math.sin(a)) for a in arcs[0]]  # right to left
+            section = curve + [(-r_out, -r_out * m - depth), (0.0, -depth), (r_out, -r_out * m - depth)]
             inner = _end([(tuple(-x for x in n), -off) for n, off in vee], union=True)
             outer = _end([(n, off + ridge["thickness"]) for n, off in vee])
-            shell = _run_solid(cap["section"], pa, u, v, w, [inner, outer] if run["foot"] == 1 else [outer, inner])
+            shell = _run_solid(section, pa, u, v, w, [inner, outer] if run["foot"] == 1 else [outer, inner])
             if shell:
                 out.append(part("Ridge end cap", "tile", shell))
         for c in tipped.values():

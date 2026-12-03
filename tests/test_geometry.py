@@ -419,6 +419,9 @@ class Ridge(unittest.TestCase):
             self.assertAlmostEqual(max(out), t, places=4)  # by the tile's thickness
             low = min(q[2] for f in cap["faces"] for q in f["outer"])
             self.assertLess(low, min(q[2] for q in pts) - 0.03)  # down over the tiles' depth, as the mortar's face
+            w = cr._run_frame(plan, run)["w"]
+            self.assertAlmostEqual(max(cr._dot(w, q) for f in cap["faces"] for q in f["outer"]),
+                                   max(cr._dot(w, q) for q in pts), delta=0.002)  # up over the tile's curve, to its crown
 
     def test_a_bedded_hip_runs_on_to_be_cut_off_flush_with_the_tiles_square_cut_eaves(self):
         st = self.hipped("mortar")
