@@ -1,0 +1,198 @@
+From d6eff3de71b894c1ffaa9469a43f974ac699fcf8 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Thu, 3 Dec 2026 01:22:28 +0000
+Subject: [PATCH] fix(drawing): at LOD 100 a script's body of several parts is
+ one mass
+
+At LOD 100 a layered element draws as one outline, but a body a program
+computed in several parts (element.createBody: a roof's layers, its
+tiles) drew every part in its own material, with a line between each.
+Now, at LOD 100, a stored body of two or more parts with different
+materials is fused once per geometry (ISolidBooleans.Union, kept in a
+weak table while the element is unchanged) and drawn as one part in the
+material of its bulkiest part, cut or seen. Where the booleans are
+missing or refuse a part, the parts are drawn as they are, all in that
+one material, so they still read as one. A fused mass's cut drops loops
+narrower than 2 mm (Generator.Hairline): hairline gaps where two parts
+missed each other by micrometres, not holes.
+
+Tests: DetailLevelTests.At_LOD_100_a_body_of_several_parts_is_one_mass_cut_or_seen
+(a timber slab with a tiled one on it: two materials at LOD 350, one
+material and fewer cut segments at LOD 100). The full engine suite
+passes (6,414 tests).
+---
+ .../Platform/Lapin.Drawing/Views/Generator.cs | 26 ++++++++++++--
+ engine/src/Platform/Lapin.Platform/Views.cs   | 36 +++++++++++++++++--
+ .../Lapin.Engine.Tests/DetailLevelTests.cs    | 36 +++++++++++++++++++
+ 3 files changed, 93 insertions(+), 5 deletions(-)
+
+diff --git a/engine/src/Platform/Lapin.Drawing/Views/Generator.cs b/engine/src/Platform/Lapin.Drawing/Views/Generator.cs
+index 4150c0b..48147ab 100644
+--- a/engine/src/Platform/Lapin.Drawing/Views/Generator.cs
++++ b/engine/src/Platform/Lapin.Drawing/Views/Generator.cs
+@@ -17,6 +17,11 @@ public sealed record DrawPart(Solid Solid, string Element, string Class, string?
+     /// and real edges, a low ridge or a slab's fall keeps its line.
+     /// </summary>
+     public bool Smooth { get; init; }
++    /// <summary>
++    /// A body drawn as one mass (LOD 100: a script's parts fused): a hole its cut leaves narrower than <see cref="Generator.Hairline"/>
++    /// (where two of its parts missed each other by micrometres) is no hole, and draws no outline.
++    /// </summary>
++    public bool Mass { get; init; }
+ }
+ 
+ /// <summary>One stroke of a silhouette, in its own (across, up) metres from the figure's foot: a closed contour or an open line.</summary>
+@@ -208,9 +213,10 @@ public static class Generator
+             return z0 < cutZ - 1e-9 && z1 > cutZ - v.Below - 1e-9;
+         }).ToList();
+         var (seen, areas, behind) = HiddenLines.Draw(primary.Select((p, i) => (p.Solid, i)).ToList(), v.Frame, v.Cut, v.Below, v.Hidden, primary.Select(seamKey).ToList(), v.Span, v.Rise, primary.Select(p => p.Smooth).ToList(), chords: true);
+-        foreach (var a in areas)
++        foreach (var a0 in areas)
+         {
+-            var p = primary[a.Owner];
++            var p = primary[a0.Owner];
++            var a = p.Mass ? a0 with { Loops = [.. a0.Loops.Where(l => !Sliver(l))] } : a0;
+             cuts.Add(new DPolygon(a.Loops, p.Element, p.Class, p.Key, p.Material));
+             foreach (var loop in a.Loops)
+                 for (var i = 0; i < loop.Length; i++) lines.Add(new DLine(loop[i], loop[(i + 1) % loop.Length], LineRole.Cut, p.Element, p.Class));
+@@ -406,6 +412,22 @@ public static class Generator
+     /// can be left out where the material goes on. Lines of other roles are
+     /// kept as they are.
+     /// </summary>
++    /// <summary>How narrow a loop of a mass's cut may be and still be a hairline gap, not a hole (m).</summary>
++    public const double Hairline = 0.002;
++
++    /// <summary>A loop no wider than <see cref="Hairline"/>: twice its area over its perimeter (the shoelace sum is twice the area).</summary>
++    static bool Sliver(Vec2[] loop)
++    {
++        double twice = 0, perimeter = 0;
++        for (var i = 0; i < loop.Length; i++)
++        {
++            var (p, q) = (loop[i], loop[(i + 1) % loop.Length]);
++            twice += p.X * q.Y - q.X * p.Y;
++            perimeter += (q - p).Length;
++        }
++        return perimeter > 0 && Math.Abs(twice) / perimeter < Hairline;
++    }
++
+     public static List<DLine> SplitAtCorners(List<DLine> lines, IReadOnlyList<DPolygon> cuts, double tol = 1e-6)
+     {
+         const double Cell = 0.5;
+diff --git a/engine/src/Platform/Lapin.Platform/Views.cs b/engine/src/Platform/Lapin.Platform/Views.cs
+index 4847cbb..0c4113c 100644
+--- a/engine/src/Platform/Lapin.Platform/Views.cs
++++ b/engine/src/Platform/Lapin.Platform/Views.cs
+@@ -199,6 +199,20 @@ public static class Views
+         }
+     }
+ 
++    // A body's parts fused once per geometry (the session keeps an element's geometry while it is unchanged).
++    static readonly System.Runtime.CompilerServices.ConditionalWeakTable<ElementGeometry, Solid[]> FusedBodies = new();
++
++    /// <summary>A body's parts as one solid (LOD 100: a script's roof of layers as one mass); null when the booleans are missing or fail.</summary>
++    static Solid? Fused(ElementGeometry g, IServices services)
++    {
++        if (FusedBodies.TryGetValue(g, out var kept)) return kept.Length == 1 ? kept[0] : null;
++        Solid? whole = null;
++        try { whole = services.Get<ISolidBooleans>()?.Union([.. g.Parts.Select(p => p.Solid)]); }
++        catch (Exception) { whole = null; }  // a part the library will not take: drawn by its parts, in one material
++        FusedBodies.AddOrUpdate(g, whole != null ? [whole] : []);
++        return whole;
++    }
++
+     /// <summary>Whether a view takes an orientation (decision 526): a plan (a floor, ceiling, foundation, site or location plan); a section or an elevation looks where its line or side says.</summary>
+     public static bool Orientable(Entity view) => (view.Str("kind") ?? "plan") == "plan";
+ 
+@@ -566,6 +580,17 @@ public static class Views
+                 ? (coreMaterials.TryGetValue(e.Id, out var cm) ? cm : coreMaterials[e.Id] = CoreMaterial(m, e)) ?? p.Material
+                 : p.Material ?? OwnMaterial(e);
+         bool Detailed(Entity e, GeometryPart p) => PlanDetail.Shows(e.Class, p.Key, building);
++        // At LOD 100 a body a program computed in several parts (element.createBody's parts: a roof's layers, its tiles) is one
++        // mass, as a layered element is one outline: every part in the material of its bulkiest, so the parts join, cut or seen.
++        var bulkMaterials = new Dictionary<string, string?>();
++        string? Bulk(Entity e, ElementGeometry g, bool stored)
++        {
++            if (building > PlanDetail.Lod100 || !stored || g.Parts.Count < 2) return null;
++            if (bulkMaterials.TryGetValue(e.Id, out var bm)) return bm;
++            var named = g.Parts.Select(p => (p, Material: p.Material ?? OwnMaterial(e))).Where(x => x.Material != null).ToList();
++            return bulkMaterials[e.Id] = named.Select(x => x.Material).Distinct().Count() > 1
++                ? named.MaxBy(x => Measure.Volume(x.p.Solid)).Material : null;
++        }
+         // At LOD 100 a steel member is a single line on its axis (decision 405), where the view sees it along its length.
+         var sticks = building <= PlanDetail.Lod100 ? q.Services.All<IStickAxes>() : [];
+         // Doors' and windows' plan symbols at the view's level (frame and sashes simplified at 200, the opening and swing at 100).
+@@ -624,7 +649,7 @@ public static class Views
+                 var bySymbol = SiteSymbols.Contains(e.Class) && g.Plan is { Count: > 0 };
+                 foreach (var p in g.Parts)
+                     if (!bySymbol && Measure.Bounds(p.Solid) is { } b && b.Max.Z > SitePlans.Underground && ViewStyles.Draws(m, style, e.Id, p.Key, bandCache) && PartShown(e, p.Key) && Detailed(e, p))
+-                        parts.Add(new DrawPart(p.Solid, e.Id, e.Class, p.Key, MaterialOf(e, p), CutInPlan: true) { Smooth = smooth });
++                        parts.Add(new DrawPart(p.Solid, e.Id, e.Class, p.Key, Bulk(e, g, stored) ?? MaterialOf(e, p), CutInPlan: true) { Smooth = smooth });
+                 // What a module draws of it by the view (a terrain's contours at round altitudes in an absolute view, decision 867).
+                 var sitePlan = bySymbol && inView.Count > 0 && inView.FirstOrDefault(x => x.Handles(e)) is { } siteIn ? siteIn.PlanIn(m, view, e, g.Plan!) : g.Plan;
+                 if (bySymbol)
+@@ -648,8 +673,13 @@ public static class Views
+                 continue;
+             }
+             var wholeFinish = structureCut != null && style.FinishElements && ViewStyles.FinishElementSub(m, e) != null;
+-            foreach (var p in g.Parts)
+-                if ((Cut(p, wholeFinish) ? ViewStyles.Draws(m, style, e.Id, p.Key, bandCache) && PartShown(e, p.Key) : PartShown(e, p.Key, cut: false)) && Detailed(e, p)) parts.Add(new DrawPart(p.Solid, e.Id, e.Class, p.Key, MaterialOf(e, p), CutInPlan: stored || p.CutInPlan) { BySilhouette = bySilhouette, Smooth = smooth });
++            var drawn = g.Parts.Where(p => (Cut(p, wholeFinish) ? ViewStyles.Draws(m, style, e.Id, p.Key, bandCache) && PartShown(e, p.Key) : PartShown(e, p.Key, cut: false)) && Detailed(e, p)).ToList();
++            // At LOD 100 a body of several parts is one mass: its parts fused (one outline cut or seen), else one material.
++            if (Bulk(e, g, stored) is { } bulk && drawn.Count == g.Parts.Count && Fused(g, q.Services) is { } whole)
++                parts.Add(new DrawPart(whole, e.Id, e.Class, null, bulk, CutInPlan: true) { BySilhouette = bySilhouette, Smooth = smooth, Mass = true });
++            else
++                foreach (var p in drawn)
++                    parts.Add(new DrawPart(p.Solid, e.Id, e.Class, p.Key, Bulk(e, g, stored) ?? MaterialOf(e, p), CutInPlan: stored || p.CutInPlan) { BySilhouette = bySilhouette, Smooth = smooth });
+             if (bySilhouette && silhouettes != null)
+                 foreach (var sh in g.Silhouettes!)
+                     if (sh.Mode == null || sh.Mode == entourage) silhouettes.Add(new DrawSilhouette(sh, e.Id, e.Class, style.EntourageFill, thin));
+diff --git a/engine/tests/Lapin.Engine.Tests/DetailLevelTests.cs b/engine/tests/Lapin.Engine.Tests/DetailLevelTests.cs
+index 14b71b0..c5c2b6d 100644
+--- a/engine/tests/Lapin.Engine.Tests/DetailLevelTests.cs
++++ b/engine/tests/Lapin.Engine.Tests/DetailLevelTests.cs
+@@ -99,6 +99,42 @@ public class DetailLevelTests
+         Assert.Contains(looks[window]!["parts"]!.AsObject(), p => p.Key.StartsWith("sill"));
+     }
+ 
++    [Fact]
++    public void At_LOD_100_a_body_of_several_parts_is_one_mass_cut_or_seen()
++    {
++        // A body a program computed (element.createBody), as a roof of layers is: a thick slab of "Timber" with a thin one of
++        // "Tiles" on it, as two parts. At LOD 350 each part keeps its material and the line between them; at LOD 100 both
++        // take the bulkier part's, and the section draws one outline (fewer cut segments).
++        var f = new Fixture(new ArchitectureModule(), new DraftingModule());
++        static JsonObject Box(double z0, double z1) => new()
++        {
++            ["faces"] = new JsonArray(
++                Face((0, 0, z0), (0, 2, z0), (3, 2, z0), (3, 0, z0)), Face((0, 0, z1), (3, 0, z1), (3, 2, z1), (0, 2, z1)),
++                Face((0, 0, z0), (3, 0, z0), (3, 0, z1), (0, 0, z1)), Face((3, 0, z0), (3, 2, z0), (3, 2, z1), (3, 0, z1)),
++                Face((3, 2, z0), (0, 2, z0), (0, 2, z1), (3, 2, z1)), Face((0, 2, z0), (0, 0, z0), (0, 0, z1), (0, 2, z1))),
++        };
++        static JsonObject Face(params (double X, double Y, double Z)[] pts) =>
++            new() { ["outer"] = new JsonArray([.. pts.Select(p => (JsonNode)new JsonArray(p.X, p.Y, p.Z))]) };
++        var body = new JsonObject
++        {
++            ["parts"] = new JsonArray(
++                new JsonObject { ["name"] = "Structure", ["material"] = "Timber", ["faces"] = Box(0, 0.2)["faces"]!.DeepClone() },
++                new JsonObject { ["name"] = "Covering", ["material"] = "Tiles", ["faces"] = Box(0.2, 0.25)["faces"]!.DeepClone() }),
++        };
++        var id = (string)f.Run("element.createBody", new JsonObject { ["ifcClass"] = "IfcRoof", ["body"] = body, ["storeyId"] = f.Storey })!["id"]!;
++        var across = (string)f.Run("view.create", new JsonObject { ["kind"] = "section", ["start"] = new JsonArray(1.5, -1), ["end"] = new JsonArray(1.5, 3), ["scale"] = 100 })!["id"]!;
++        string[] Drawn() => [.. Drawing(f, across).Cuts.Where(c => c.Element == id).Select(c => c.Material ?? "").Distinct().Order()];
++        Lod(f, across, 350);
++        Assert.Equal(2, Drawn().Length);
++        var fine = CutSegments(f, across);
++        Lod(f, across, 100);
++        Assert.Single(Drawn());
++        Assert.Equal(Drawn()[0], Materials.Find(f.Model, "Timber")!.Id);
++        // Fused into one solid: the section cuts one piece of it, not two that meet.
++        Assert.Single(Drawing(f, across).Cuts, c => c.Element == id);
++        Assert.True(CutSegments(f, across) < fine, $"LOD 100 {CutSegments(f, across)}, 350 {fine}");
++    }
++
+     [Fact]
+     public void A_project_made_before_keeps_how_its_views_drew()
+     {
+-- 
+2.43.0
+

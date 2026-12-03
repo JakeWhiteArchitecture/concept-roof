@@ -970,6 +970,7 @@ def _face_turn(st: dict, hip: tuple, verge: tuple) -> list:
     return [pt for pt in (top, moved) if pt]
 
 
+# LAPIN-WORKAROUND L-04: Lapin's closed check refuses a layer thinning to a knife edge; drop the margin when it takes one.
 VERGE_MARGIN = 0.001  # under the top layer, a gablet verge's foot stands this far (upright) over the hip slope's top,
 # hidden under the tiles: no edge of no thickness, which Lapin cannot close. The top layer's comes down to nothing on the
 # hip's tiles and is joined to them (plan_layer_shells).
@@ -1671,6 +1672,7 @@ def _rafter_pieces(st: dict, slope: dict) -> list[list[dict]]:
         if len(filler) >= 3:
             faces += sweep(filler, strips, frame, z0)
     for verge, point, direction in gablet_verges(st, slope, i):  # a gablet's verge: the whole depth air, the same airspace
+        # LAPIN-WORKAROUND L-04: merged flat faces here, Lapin's closed check refuses the airspace; join=True once it does not.
         faces = merge_on_face(faces, verge, point, direction, join=False)  # under the tiles: no seam to see
     shell = cancel(weld(faces))
     return [shell] if shell else []
@@ -2324,6 +2326,7 @@ def find_walls(st: dict, wall_ids: list[str] | None, snap: dict | None = None) -
 STRAIGHT = 1e-5  # a corner nearer than this (metres) to the line through its neighbours is on that line
 
 
+# LAPIN-WORKAROUND L-03: once Lapin's triangulation takes a corner a hair inside a straight edge, send faces as they are.
 def for_lapin(faces: list[dict]) -> list[dict]:
     """The faces as Lapin closes them: a face that is not plainly convex, or has corners on a straight run of its edge,
     sent as triangles that put no corner on a straight edge. Lapin triangulates a face itself, and a corner a hair inside

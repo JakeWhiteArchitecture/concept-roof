@@ -111,6 +111,7 @@ def roof_volume(element: str) -> float | None:
 
 def stop_scripts() -> None:
     """A script left running (a wizard that failed) holds the model: stop it."""
+    # LAPIN-WORKAROUND L-08: a script whose Python dies leaves Lapin's model held until script.stop.
     try:
         lapin.call("script.stop", {})
     except Exception:  # noqa: BLE001
