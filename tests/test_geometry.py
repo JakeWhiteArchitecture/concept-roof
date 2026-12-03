@@ -339,15 +339,19 @@ class Ridge(unittest.TestCase):
         tile = next(p for p in cr.ridge_parts(st) if p["name"] == "Ridge tiles")
         xs = [q[0] for f in tile["faces"] for q in f["outer"]]
         ys = [q[1] for f in tile["faces"] for q in f["outer"]]
-        t = cr.DEFAULT_RIDGE["thickness"]  # its end caps (a dry ridge's) proud of the verges by the tile's thickness
-        self.assertAlmostEqual(min(xs), min(run["a"][0], run["b"][0]) - t, places=3)
-        self.assertAlmostEqual(max(xs), max(run["a"][0], run["b"][0]) + t, places=3)
+        t = cr.DEFAULT_RIDGE["thickness"]  # its end caps proud of the verges by the tile's thickness
+        lo, hi = min(run["a"][0], run["b"][0]), max(run["a"][0], run["b"][0])
+        self.assertAlmostEqual(min(xs), lo - t, places=3)
+        self.assertAlmostEqual(max(xs), hi + t, places=3)
         self.assertAlmostEqual(max(ys) - min(ys), cr.DEFAULT_RIDGE["width"], places=3)  # level ridge: its full width on plan
         z, _ = cr._top_plane(st, st["slopes"][0])
-        st["ridge"] = dict(cr.DEFAULT_RIDGE, fixing="mortar")  # the same tile, without a dry ridge's ends hanging over the verges
-        bare = next(p for p in cr.ridge_parts(st) if p["name"] == "Ridge tiles")
-        edge = [q[2] for f in bare["faces"] for q in f["outer"] if abs(abs(q[1] - run["a"][1]) - 0.125) < 1e-4]
-        self.assertGreaterEqual(min(edge), z((0.0, min(ys))) - 1e-4)  # its edges on the tiles, not in them
+        edge = {}  # the tile's edge at each end of the run: the highest corner there along its edge (the cap hangs below)
+        for f in tile["faces"]:
+            for q in f["outer"]:
+                if abs(abs(q[1] - run["a"][1]) - 0.125) < 1e-4 and lo - 1e-6 < q[0] < hi + 1e-6:
+                    edge[round(q[0], 4)] = max(edge.get(round(q[0], 4), -1e9), q[2])
+        self.assertTrue(edge)
+        self.assertGreaterEqual(min(edge.values()), z((0.0, min(ys))) - 1e-4)  # its edges on the tiles, not in them
 
     def test_at_a_hipped_end_the_hips_meet_on_the_ridges_line_and_stop_where_it_ends(self):
         st = walled()
@@ -552,26 +556,20 @@ class Ridge(unittest.TestCase):
             lo, hi = min(run["a"][0], run["b"][0]), max(run["a"][0], run["b"][0])
             (tile,) = [p for p in parts if p["name"] == "Ridge tiles"]
             self.assertEqual(cr.open_edges(tile["faces"]), 0)
-            if fixing == "dry":  # a closed end, one with the tile, its thickness proud of the verge, over the curve to the tiles
-                self.assertFalse(any(p["name"] == "Ridge end cap" for p in parts))
-                self.assertAlmostEqual(min(xs("Ridge tiles")), lo - t, places=6)
-                self.assertAlmostEqual(max(xs("Ridge tiles")), hi + t, places=6)
-                cap = [q for f in tile["faces"] for q in f["outer"] if q[0] > hi + t - 1e-6]
-                z = [q[2] for q in cap]
-                bare = dict(st, ridge=dict(cr.DEFAULT_RIDGE, fixing="mortar"))  # the same tile, its ends open
-                body = [q[2] for p in cr.ridge_parts(bare) if p["name"] == "Ridge tiles" for f in p["faces"] for q in f["outer"]]
-                self.assertGreater(max(z) - min(z), cr.DEFAULT_RIDGE["width"] / 2 + 0.03)  # crown to edges, and down over the tiles
-                self.assertLess(min(z), min(body) - 0.03)
-                self.assertEqual(len({q for q in cap if abs(q[2] - min(z)) < 1e-6}), 2)  # a straight foot across
-                self.assertAlmostEqual(max(xs("Ridge batten")), hi, places=6)  # the batten up to the verge, behind it
-            else:  # filled with mortar, the bed stopping behind the fill
-                ends = [p for p in parts if p["name"] == "Ridge end"]
-                self.assertEqual(len(ends), 2)
-                for end in ends:
-                    ex = [q[0] for f in end["faces"] for q in f["outer"]]
-                    self.assertAlmostEqual(max(ex) - min(ex), cr.RIDGE_END, places=6)
-                self.assertAlmostEqual(max(xs("Ridge mortar")), hi - cr.RIDGE_END, places=6)
-                self.assertAlmostEqual(min(xs("Ridge mortar")), lo + cr.RIDGE_END, places=6)
+            # a closed end, one with the tile, its thickness proud of the verge, over the curve to the tiles
+            self.assertFalse(any(p["name"] in ("Ridge end cap", "Ridge end") for p in parts))
+            self.assertAlmostEqual(min(xs("Ridge tiles")), lo - t, places=6)
+            self.assertAlmostEqual(max(xs("Ridge tiles")), hi + t, places=6)
+            cap = [q for f in tile["faces"] for q in f["outer"] if q[0] > hi + t - 1e-6]
+            z = [q[2] for q in cap]
+            top, _ = cr._top_plane(st, st["slopes"][0])
+            ys = [q[1] for f in tile["faces"] for q in f["outer"]]
+            self.assertGreater(max(z) - min(z), cr.DEFAULT_RIDGE["width"] / 2 + 0.03)  # crown to edges, and down over the tiles
+            self.assertLess(min(z), top((hi, min(ys))) - 0.03)  # below where the tile's edge sits on the tiles
+            self.assertEqual(len({q for q in cap if abs(q[2] - min(z)) < 1e-6}), 2)  # a straight foot across
+            behind = "Ridge batten" if fixing == "dry" else "Ridge mortar"  # what holds it up to the verge, behind the cap
+            self.assertAlmostEqual(max(xs(behind)), hi, places=6)
+            self.assertAlmostEqual(min(xs(behind)), lo, places=6)
 
     def test_a_dry_ridge_is_mitred_three_ways_where_runs_meet(self):
         for name in ("L", "T"):

@@ -71,7 +71,7 @@ DEFAULT_RIDGE = {  # half-round tiles along every ridge and hip, on the top laye
     "on": True, "fixing": "dry",  # "dry": on a ridge batten; "mortar": bedded
     "bed": "solid",  # a bedded ridge's mortar: "solid" under the whole tile, or "edges": a bed along each edge
     "width": 0.250, "thickness": 0.015, "iron": False,  # a hip iron at the foot of each hip (off: left out at concept stage)
-    "material": "Ridge tile",  # the tiles' (and a dry ridge's end caps') material
+    "material": "Ridge tile",  # the tiles' (and their end caps') material
     "apex": "mitre", "tilt": 10.0,  # where hips meet a ridge (mortar bedded): "mitre" three ways, or "over": the ridge's
 }                                   # last tile tipped up "tilt" degrees over the hips' mitre (about 10 clears them)
 RIDGE_APEX = {"mitre": "Three-way mitre", "over": "Ridge over the hips"}
@@ -2736,7 +2736,6 @@ def _foot_planes(st: dict, run: dict, end: int, square: bool = False) -> list:
     return planes[:2]
 
 
-RIDGE_END = 0.020  # the fill closing a ridge's open end at a verge: mortar, or a dry ridge's end cap
 RIDGE_FACETS = 24  # the flat strips a ridge tile's half circle is made of, as near as the creases let them be even
 RIDGE_FACET_MIN = 0.010  # no strip of a tile's curve narrower: Lapin keeps points to 0.1 mm, which would bend a
 #                          narrower strip past the half degree at which it draws the fold as a line
@@ -2755,8 +2754,8 @@ def _tile_centre(st: dict, m: float) -> float:
 
 
 def _end_fill(st: dict, m: float, h0: float | None = None, angles: list | None = None) -> list:
-    """The section of a ridge's end fill at a verge: what is open under the tile, between its underside (the inner
-    half circle, then the foot of its wall) and the tiles either side, which fall m from the apex."""
+    """The section of what is open under a ridge tile (the mortar at a bedded hip's foot): between its underside (the
+    inner half circle, then the foot of its wall) and the tiles either side, which fall m from the apex."""
     ridge = st["ridge"]
     r_out = ridge["width"] / 2
     r_in = r_out - ridge["thickness"]
@@ -3425,8 +3424,8 @@ def ridge_parts(st: dict, colors: dict | None = None) -> list[dict]:
         cap = lay["caps"].get(run["a"] if run["foot"] == 0 else run["b"]) if run["foot"] is not None else None
         beds, tile = [], None
         for name, key, poly in _section_of(plan, m, h0, arcs):
-            # under the tile, a bedded ridge's mortar stops at a verge's end fill, or (plumb) at a tipped tile's hinge
-            ends = [_inset(c) if key != "tile" and c["verge"] and not dry else c for c in (cut0, cut1)]
+            # under the tile, the batten or mortar runs to a verge's end, behind its cap, or (plumb) to a tipped tile's hinge
+            ends = [cut0, cut1]
             for e, c in tipped.items():
                 if key != "tile":
                     at = tuple(c["apex"][i] - c["t"][i] * c["back"] for i in range(3))
@@ -3448,16 +3447,16 @@ def ridge_parts(st: dict, colors: dict | None = None) -> list[dict]:
             merged = _merge_at(block, beds[0], [bed["back"]]) if block and solid_bed and len(beds) == 1 else None
             for shell in [merged] if merged else beds + [block] if block else beds:
                 out.append(part("Ridge mortar", "Mortar", shell))
-        # a dry ridge's end caps, the tile's thickness proud of its end, over its own curve and down over the tiles'
-        # depth: at a verge with a straight foot across, at a hip's foot following the tiles' underside; each one piece
-        # with the tile
+        # the end caps, the tile's thickness proud of its end, over its own curve and down over the tiles' depth: at a
+        # verge (dry or bedded) with a straight foot across, at a dry hip's foot following the tiles' underside; each one
+        # piece with the tile
         hc = _tile_centre(plan, m) if h0 is None else h0
         r_out = ridge["width"] / 2
         curve = [(r_out * math.cos(a), hc + r_out * math.sin(a)) for a in arcs[0]]  # right to left
         depth = top["thickness"] * math.sqrt(1 + m * m)  # the top layer's depth, across the run
         ends_capped = []
         for e, c in enumerate((cut0, cut1)):
-            if dry and c["verge"]:
+            if c["verge"]:
                 ends_capped.append((e, c["planes"], [(-r_out, -r_out * m - depth), (r_out, -r_out * m - depth)]))
             elif cap and e == run["foot"]:
                 ends_capped.append((e, c["planes"], [(-r_out, -r_out * m - depth), (0.0, -depth), (r_out, -r_out * m - depth)]))
@@ -3474,25 +3473,11 @@ def ridge_parts(st: dict, colors: dict | None = None) -> list[dict]:
                 out.append(part("Ridge end cap", "tile", shell))
         if tile:
             out.append(part("Ridge tiles", "tile", tile))
-        fill = _end_fill(plan, m, h0, arcs[1])
-        for c in (cut0, cut1):
-            if c["verge"] and fill and not dry:  # a bedded ridge's open end filled with mortar
-                (n, off), = c["planes"]
-                inner = _end([(tuple(-x for x in n), RIDGE_END - off)])  # parallel to the end, the fill's depth in
-                shell = _run_solid(fill, pa, u, v, w, [c, inner] if c is cut0 else [inner, c])
-                if shell:
-                    out.append(part("Ridge end", "Mortar", shell))
         for c in tipped.values():
             out += _cocked_parts(plan, f, c, part)
         if ridge.get("iron") and run["foot"] is not None:
             out += _hip_iron(run, pa, u, v, w, (cut0 if run["foot"] == 0 else cut1)["planes"], colors)
     return out
-
-
-def _inset(c: dict) -> dict:
-    """A verge end moved back into its run by the end fill's depth."""
-    (n, off), = c["planes"]
-    return _end([(n, off - RIDGE_END)])
 
 
 def _scroll(t: float = 0.006, rise: float = 0.034, r0: float = 0.013, r1: float = 0.007, turn: float = 300.0,
