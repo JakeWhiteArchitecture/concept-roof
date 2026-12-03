@@ -98,10 +98,10 @@ brackets or a deeper bed). A mortar bedded ridge can instead be laid **over the 
 into each other on the ridge's line, the ridge's last tile, 600 mm long, is tipped up (10° by default, which clears the hip tiles on usual pitches; set lower, their tops are cut down to fit) and runs on
 half its width past their meeting to cover the mitre, the mortar under it is thickened to follow, and the hips run on up under it to the ridge's line,
 their tops cut down to fit under it, as they are on site. Steeper than about 40° a half-round tile cannot rest on its edges, so it
-sits up on the apex with its crown 10 mm clear. A dry hip runs out to its foot, its last tile cut square to the hip where its two edges reach the lines of the eaves
-and closed with an end cap; a half hip's hips stop the same way at the raised eave. A mortar bedded hip runs on and is cut off
-flush with the tiles' own eaves either side (square to the slope, as the tiles are by default), the point where the two faces meet
-rounded off at 60% of the tile's radius. Under its foot the tiles give way to mortar: across to where the tile's underside comes
+sits up on the apex with its crown 10 mm clear. A hip runs on to its foot and is cut off flush with the tiles' own eaves
+either side (square to the slope, as the tiles are by default); a half hip's hips stop the same way at the raised eave.
+A dry hip's end is closed by an end cap the tile's thickness proud of those faces, from under the tile down over the
+tiles' depth. A mortar bedded hip's point, where the two faces meet, is rounded off at 60% of the tile's radius. Under its foot the tiles give way to mortar: across to where the tile's underside comes
 down on the tiles, from the eaves to 150 mm up under the tile, through the tiles' whole depth, one solid with the bed under the
 tile, the tiles cut back around it. A galvanised hip iron at each foot can be switched on (it is left out at concept stage). Each tile's half circle is
 made of flat strips; where a three-way mitre's crease crosses it, the crease takes a corner of the curve and the strips
@@ -115,7 +115,7 @@ fixing, on the Build-up step.
 
 | A dry hip's foot | A mortar bedded hip's foot |
 |---|---|
-| ![A dry hip's foot: cut square to the hip where its edges reach the eaves, closed with an end cap](docs/ridge-hip-foot.png) | ![A mortar bedded hip's foot: cut off flush with the tiles' eaves, its point rounded, solid mortar under it in place of the tiles](docs/ridge-hip-foot-bedded.png) |
+| ![A dry hip's foot: cut off flush with the tiles' eaves, its end cap standing the tile's thickness proud](docs/ridge-hip-foot.png) | ![A mortar bedded hip's foot: cut off flush with the tiles' eaves, its point rounded, solid mortar under it in place of the tiles](docs/ridge-hip-foot-bedded.png) |
 
 | A hipped end | An L's corner |
 |---|---|

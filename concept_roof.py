@@ -3125,8 +3125,8 @@ def _cocked_parts(plan: dict, f: dict, c: dict, part) -> list[dict]:
 def _ridge_layout(plan: dict) -> dict:
     """How the ridge and hip tiles lie: the runs, their ends (cuts), frames, each tile's centre height (centres, None
     for its own), the corners of its curves (arcs: outer, inner), a bedded ridge's tipped ends over its hips (cocked),
-    and each bedded hip's foot bed (_foot_bed), keyed by the foot on plan. A dry hip's foot is cut square (_square_foot);
-    a bedded hip's runs on to be cut off flush with the tiles' eaves either side, rounded where they meet."""
+    each bedded hip's foot bed (_foot_bed) and each dry hip's foot (caps: the same, for its end cap), keyed by the foot on
+    plan. A hip runs on to be cut off flush with the tiles' eaves either side; a bedded hip's rounded where they meet."""
     ridge = plan["ridge"]
     runs = ridge_runs(plan)
     cuts = _run_cuts(plan, runs, ridge["width"])
@@ -3141,12 +3141,9 @@ def _ridge_layout(plan: dict) -> dict:
     for r, run in enumerate(runs):
         if run["foot"] is None:
             continue
-        if dry:
-            cuts[r][run["foot"]] = _square_foot(cuts[r][run["foot"]], run["foot"], frames[r], hcs[r], r_out)
-            continue
         square = (plan.get("eaves") or {}).get("cut", ["plumb"])[-1] == "square"
         planes = _foot_planes(plan, run, run["foot"], square)
-        if len(planes) == 2:
+        if len(planes) == 2 and not dry:
             foot = run["a"] if run["foot"] == 0 else run["b"]
             z, _ = _top_plane(plan, run["slopes"][0])
             planes = _rounded(planes, HIP_FOOT_ROUND * r_out, (foot[0], foot[1], z(foot)))
@@ -3154,14 +3151,15 @@ def _ridge_layout(plan: dict) -> dict:
             cuts[r][run["foot"]] = _end(planes)
     arcs = [tuple(_arc_angles(_arc_creases(rr, hc, c, f["pa"], f["u"], f["v"], f["w"]), rr) for rr in (r_out, r_in))
             for c, f, hc in zip(cuts, frames, hcs)]
-    feet = {}
+    feet, caps = {}, {}
     for r, run in enumerate(runs):
-        if not dry and run["foot"] is not None and len(cuts[r][run["foot"]]["planes"]) > 2:
+        n = len(cuts[r][run["foot"]]["planes"]) if run["foot"] is not None else 0
+        if n > 2 or dry and n == 2:
             bed = _foot_bed(plan, run, frames[r], centres[r], arcs[r][1])
             if bed:
-                feet[run["a"] if run["foot"] == 0 else run["b"]] = bed
+                (caps if dry else feet)[run["a"] if run["foot"] == 0 else run["b"]] = bed
     return {"runs": runs, "cuts": cuts, "frames": frames, "centres": centres, "arcs": arcs, "cocked": cocked,
-            "feet": feet}
+            "feet": feet, "caps": caps}
 
 
 def _rounded(planes: list, radius: float, near, steps: int = 6) -> list:
@@ -3335,25 +3333,19 @@ def ridge_parts(st: dict, colors: dict | None = None) -> list[dict]:
                 shell = _run_solid(fill, pa, u, v, w, [c, inner] if c is cut0 else [inner, c])
                 if shell:
                     out.append(part("Ridge end cap" if dry else "Ridge end", "tile" if dry else "Mortar", shell))
+        cap = lay["caps"].get(run["a"] if run["foot"] == 0 else run["b"]) if run["foot"] is not None else None
+        if cap:  # a dry hip's end cap: the face of the mortar a bedded one would have, the tile's thickness proud of it
+            vee = (cut0, cut1)[run["foot"]]["planes"]
+            inner = _end([(tuple(-x for x in n), -off) for n, off in vee], union=True)
+            outer = _end([(n, off + ridge["thickness"]) for n, off in vee])
+            shell = _run_solid(cap["section"], pa, u, v, w, [inner, outer] if run["foot"] == 1 else [outer, inner])
+            if shell:
+                out.append(part("Ridge end cap", "tile", shell))
         for c in tipped.values():
             out += _cocked_parts(plan, f, c, part)
         if ridge.get("iron") and run["foot"] is not None:
             out += _hip_iron(run, pa, u, v, w, (cut0 if run["foot"] == 0 else cut1)["planes"], colors)
     return out
-
-
-def _square_foot(cut: dict, end: int, frame: dict, h0: float, r_out: float) -> dict:
-    """A dry hip's foot, on the hip iron: cut square to the hip where the tile's two lower edges (on the tiles either
-    side) reach the lines of the eaves (`cut`'s planes), and closed as a verge's is, with an end cap, the batten
-    stopping behind it. (A bedded hip's runs on, flush with the tiles' eaves: ridge_parts.)"""
-    pa, u, v, w = frame["pa"], frame["u"], frame["v"], frame["w"]
-    coef = _end_coefs([cut], pa, u, v, w)
-    if coef is None:
-        return cut
-    pick = min if end == 1 else max  # the run's start stops at the farthest in of its planes, its end at the nearest
-    at = pick(pick(c[0] + c[1] * x + c[2] * h0 for c in coef[0]) for x in (r_out, -r_out))  # both edges within the eaves
-    n = u if end == 1 else tuple(-c for c in u)  # out of the run
-    return _end([(n, _dot(n, tuple(pa[i] + u[i] * at for i in range(3))))], verge=True)
 
 
 def _inset(c: dict) -> dict:

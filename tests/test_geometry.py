@@ -394,28 +394,31 @@ class Ridge(unittest.TestCase):
         self.assertEqual(cr._arc_angles([least / 2], r), even)                # too near the edge: no corner of its own
         self.assertEqual(len(cr._arc_angles([1.0, 1.0 + least / 2], r)), len(angles))  # too near another crease
 
-    def test_a_hips_foot_is_cut_square_where_its_edges_reach_the_eaves(self):
+    def test_a_dry_hip_runs_on_to_the_tiles_eaves_and_its_end_cap_stands_proud_of_them(self):
         st = self.hipped()
         plan = cr.as_plan(st)
         runs = cr.ridge_runs(plan)
-        cuts = cr._run_cuts(plan, runs, cr.DEFAULT_RIDGE["width"])  # the eaves lines
-        parts = iter(p for p in cr.ridge_parts(st) if p["name"] == "Ridge tiles")
-        for run, ends, tile in zip(runs, cuts, parts):  # a free end: the same whatever the fixing
+        parts = cr.ridge_parts(st)
+        tiles = iter(p for p in parts if p["name"] == "Ridge tiles")
+        caps = iter(p for p in parts if p["name"] == "Ridge end cap")
+        t = cr.DEFAULT_RIDGE["thickness"]
+        for run, tile in zip(runs, tiles):
             if run["foot"] is None:
                 continue
-            u = cr._run_frame(plan, run)["u"]
-            out = u if run["foot"] == 1 else tuple(-c for c in u)
+            vee = cr._foot_planes(plan, run, run["foot"], square=True)  # the tiles' own eaves faces, unrounded
             pts = [q for f in tile["faces"] for q in f["outer"]]
-            far = max(cr._dot(out, q) for q in pts)
-            end = [q for q in pts if cr._dot(out, q) > far - 1e-5]
-            self.assertGreater(len(end), 20)  # the whole end on one plane square to the hip: the half circle's corners
-            planes = ends[run["foot"]]["planes"]
-            self.assertEqual(len(planes), 2)
-            gaps = [min(off - (n[0] * q[0] + n[1] * q[1]) for q in pts) for n, off in planes]
-            # the edges stop on the eaves lines; square to the hip, the curve leans out over them a little, as the
-            # first hip tile does over the corner
-            self.assertGreater(min(gaps), -0.015)
-            self.assertLess(max(gaps), 0.02)
+            for n, off in vee:  # the tile cut off flush with each
+                over = [cr._dot(n, q) - off for q in pts]
+                self.assertLess(max(over), 1e-4)
+                self.assertGreater(sum(1 for x in over if x > -1e-4), 4)
+            cap = next(caps)
+            self.assertEqual(cr.open_edges(cap["faces"]), 0)
+            self.assertGreater(cr.signed_volume(cap["faces"]), 0)
+            out = [max(cr._dot(n, q) - off for n, off in vee) for f in cap["faces"] for q in f["outer"]]
+            self.assertGreater(min(out), -1e-4)  # in front of the V faces
+            self.assertAlmostEqual(max(out), t, places=4)  # by the tile's thickness
+            low = min(q[2] for f in cap["faces"] for q in f["outer"])
+            self.assertLess(low, min(q[2] for q in pts) - 0.03)  # down over the tiles' depth, as the mortar's face
 
     def test_a_bedded_hip_runs_on_to_be_cut_off_flush_with_the_tiles_square_cut_eaves(self):
         st = self.hipped("mortar")
