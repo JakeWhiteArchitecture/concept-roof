@@ -188,7 +188,10 @@ def check(st: dict) -> list[str]:
     """What is wrong with the settings, in plain words; an empty list when the roof can be built."""
     problems = []
     if st.get("base") and (st.get("ends") or st.get("slopes")):
-        apply_ends(st)  # the slopes again for the ends as they are set now
+        try:
+            apply_ends(st)  # the slopes again for the ends as they are set now
+        except ConceptRoofError as e:  # slopes that would leave part of the plan uncovered
+            return [str(e)]
     if not 5 <= st["pitch"] <= 75:
         problems.append("The pitch must be between 5° and 75°.")
     if not 0 <= st["eaves_overhang"] <= 2 or not 0 <= st["gable_overhang"] <= 2:
@@ -1888,10 +1891,16 @@ def slopes_from_lines(outline: list, kinds: list[str], eaves: list, lines: list[
     for a, b, data in split:
         out_edges.setdefault(a, []).append((b, data))
         out_edges.setdefault(b, []).append((a, data))
+    loose = [pts[v] for v, around in out_edges.items() if len(around) < 2]
+    if loose:  # a line that stops short of the others or of the outline: the slopes either side would be one
+        x, y = loose[0]
+        raise ConceptRoofError(f"Lapin's ridges, hips and valleys do not meet: a line ends at ({x:.3f}, {y:.3f}) "
+                               "with nothing there. Redraw the roof sketch.")
     for v in out_edges:
         out_edges[v].sort(key=lambda e: math.atan2(pts[e[0]][1] - pts[v][1], pts[e[0]][0] - pts[v][0]))
     seen = set()
     slopes: dict = {}
+    covered = 0.0  # the plan area of the slopes found
     for a, b, _ in split:
         for u, v in ((a, b), (b, a)):
             if (u, v) in seen:
@@ -1920,8 +1929,14 @@ def slopes_from_lines(outline: list, kinds: list[str], eaves: list, lines: list[
                     up = next((e["edge"] for e in edges if e["kind"] == "raised"), None)
                     if up is not None:
                         slopes.setdefault(("raised", up), []).append(edges)
+                        covered += signed_area([pts[x] for x, _, _ in piece])
                     continue
                 slopes.setdefault(eave, []).append(edges)
+                covered += signed_area([pts[x] for x, _, _ in piece])
+    whole = abs(signed_area([tuple(p) for p in eaves]))
+    if whole and covered < whole * (1 - 1e-4):
+        raise ConceptRoofError(f"Lapin's ridges, hips and valleys leave {(whole - covered):.2f} m² of the roof's plan "
+                               "with no slope: its lines do not meet the eaves' outline. Redraw the roof sketch.")
     # A slope with two eave edges in a line (the main roof of a T, either side of the wing) is one slope.
     merged = []
     for eave, loops in slopes.items():
@@ -2068,7 +2083,9 @@ def find_ends(st: dict) -> dict:
                     other = line["b" if end == "a" else "a"]
                     on = abs(h_of(edge_frame(st, k), q) - h_of(edge_frame(st, k), c1)) < 1e-4
                     along = abs((other[0] - q[0]) * d[0] + (other[1] - q[1]) * d[1]) < 1e-4 * max(1.0, math.dist(q, other))
-                    if on and along:
+                    t = (q[0] - c1[0]) * d[0] + (q[1] - c1[1]) * d[1]  # within this gable, not another on its line (a U's)
+                    within = -1e-4 < t < math.dist(c1, c2) + 1e-4
+                    if on and along and within:
                         found = {"ridge": (j, end), "hips": []}
         else:  # a hip: two hips from its corners meet where a ridge stops
             hips = [j for j, line in enumerate(lines) if line["kind"] == "hip"
@@ -2348,6 +2365,8 @@ def sketch_settings(sketch_id: str, wall_ids: list[str] | None = None) -> dict:
     try:
         frame_of(st)  # a gable roof on a rectangle
     except ConceptRoofError:  # any other plan: cut into slopes along Lapin's ridges, hips and valleys
+        st["kinds"] = list(preview.get("kinds") or st["kinds"])  # its own edges' kinds (a hipped trapezoid's eaves all
+        # round), which its lines are drawn for: a four-eave sketch is taken as gables and eaves only on a rectangle
         st["slopes"] = slopes_from_lines(st["outline"], st["kinds"], preview.get("eaves") or [], preview.get("lines") or [])
         st["lines"] = [{"kind": x["kind"], "a": x["a"], "b": x["b"]} for x in preview.get("lines") or []
                        if x.get("kind") in ("ridge", "hip", "valley")]

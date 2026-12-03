@@ -907,6 +907,18 @@ class Plans(unittest.TestCase):
         self.assertEqual({name: len(plan_settings(name)["slopes"]) for name in PLANS},
                          {"L": 4, "L-gables": 4, "L-narrow-wing": 5, "T": 6, "U": 6, "Z": 6, "pentagon": 5})
 
+    def test_lines_that_do_not_meet_are_refused_not_built_as_half_a_roof(self):
+        # A line stopping short (here a hip, 1 mm off the junction it runs up to) left the slopes either side as one: a
+        # plan built with a slope missing. It is refused, with the point, as is the check of settings that come to it.
+        pv = PLANS["pentagon"]
+        lines = [dict(x) for x in pv["lines"]]
+        lines[0] = dict(lines[0], b=[lines[0]["b"][0], lines[0]["b"][1] + 0.001])
+        with self.assertRaisesRegex(cr.ConceptRoofError, "do not meet"):
+            cr.slopes_from_lines(pv["outline"], pv["kinds"], pv["eaves"], lines)
+        st = plan_settings("pentagon")
+        st["base"]["lines"] = [x for x in lines if x["kind"] in ("ridge", "hip", "valley")]
+        self.assertRegex(" ".join(cr.check(st)), "do not meet")
+
     def test_an_irregular_pentagon_roof_closes_as_lapin_takes_it(self):
         # Lapin gives the hips' junctions to 0.1 mm: each slope put a junction at a height of its own, so the layers did not
         # close there; each is now where the slopes' planes meet. Its two hips between junctions reach no eaves, so they
@@ -1178,6 +1190,14 @@ class Ends(unittest.TestCase):
         st["fill"] = dict(cr.DEFAULT_FILL)
         st["base"] = {"kinds": list(st["kinds"]), "lines": [dict(x) for x in st["lines"]]}
         return st
+
+    def test_a_us_two_gables_on_one_line_each_take_their_own_ridge(self):
+        st = self.plan("U")
+        ends = cr.find_ends(st)
+        self.assertEqual({k: e["ridge"][0] for k, e in ends.items()}, {"e2": 3, "e6": 8})
+        st["ends"] = {k: {"form": "hip"} for k in ends}
+        cr.apply_ends(st)  # both wings' ridges come back to their hips: none left loose, a piece of slope on each edge
+        self.assertEqual(sum(len(slope["loops"]) for slope in st["slopes"]), 8)
 
     def test_ends_are_the_buildings_ends_only(self):
         self.assertEqual({k: e["form"] for k, e in cr.find_ends(self.plan("L")).items()}, {"e1": "gable", "e4": "gable"})
