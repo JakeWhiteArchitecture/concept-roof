@@ -90,8 +90,8 @@ Half-round tiles (250 mm wide, 15 mm thick, of the top layer's material) run alo
 resting on the tiles either side. A **dry ridge** sits on a 50 x 38 mm timber ridge batten held over the apex; a
 **mortar bedded** ridge sits on solid mortar filling the tile down to the tiles either side (or, set on the Build-up
 step, on a bed under each edge, 75 mm in from the edge); cut by a section, the mortar shows a sand stipple. A ridge runs out to the verges
-(over a gablet, out to its verge too), and its open end is closed there: a dry ridge with an end cap, a bedded one
-with mortar. Where runs meet (a hipped end, an L's corner, a T) the tiles are **mitred three ways**: every tile's axis passes
+(over a gablet, out to its verge too), and its open end is closed there: a dry ridge's like a closed-end ridge tile,
+an end the tile's thickness proud of the verge over its own curve, one piece with the tile; a bedded one's with mortar. Where runs meet (a hipped end, an L's corner, a T) the tiles are **mitred three ways**: every tile's axis passes
 through one point over the meeting, so each pair meets edge to edge on the plane between them and no saddle is
 needed. The hips rest on the tiles and the ridge is lifted to meet them (about 30 mm at 40°, on a dry ridge's
 brackets or a deeper bed). A mortar bedded ridge can instead be laid **over the hips**: the hips are mitred
@@ -100,8 +100,8 @@ half its width past their meeting to cover the mitre, the mortar under it is thi
 their tops cut down to fit under it, as they are on site. Steeper than about 40° a half-round tile cannot rest on its edges, so it
 sits up on the apex with its crown 10 mm clear. A hip runs on to its foot and is cut off flush with the tiles' own eaves
 either side (square to the slope, as the tiles are by default); a half hip's hips stop the same way at the raised eave.
-A dry hip's end is closed by an end cap the tile's thickness proud of those faces, over the tile's own curve and down
-over the tiles' depth. A mortar bedded hip's point, where the two faces meet, is rounded off at 60% of the tile's radius. Under its foot the tiles give way to mortar: across to where the tile's underside comes
+A dry hip's end is closed the same way, the tile's thickness proud of those faces, over the tile's own curve and down
+over the tiles' depth, one piece with the tile. A mortar bedded hip's point, where the two faces meet, is rounded off at 60% of the tile's radius. Under its foot the tiles give way to mortar: across to where the tile's underside comes
 down on the tiles, from the eaves to 150 mm up under the tile, through the tiles' whole depth, one solid with the bed under the
 tile, the tiles cut back around it. A galvanised hip iron at each foot can be switched on (it is left out at concept stage). Each tile's half circle is
 made of flat strips; where a three-way mitre's crease crosses it, the crease takes a corner of the curve and the strips
@@ -115,7 +115,7 @@ fixing, on the Build-up step.
 
 | A dry hip's foot | A mortar bedded hip's foot |
 |---|---|
-| ![A dry hip's foot: cut off flush with the tiles' eaves, its end cap standing the tile's thickness proud](docs/ridge-hip-foot.png) | ![A mortar bedded hip's foot: cut off flush with the tiles' eaves, its point rounded, solid mortar under it in place of the tiles](docs/ridge-hip-foot-bedded.png) |
+| ![A dry hip's foot: cut off flush with the tiles' eaves, its closed end standing the tile's thickness proud](docs/ridge-hip-foot.png) | ![A mortar bedded hip's foot: cut off flush with the tiles' eaves, its point rounded, solid mortar under it in place of the tiles](docs/ridge-hip-foot-bedded.png) |
 
 | A hipped end | An L's corner |
 |---|---|
@@ -123,7 +123,7 @@ fixing, on the Build-up step.
 
 | A ridge's end at a verge | A mortar bedded ridge laid over the hips |
 |---|---|
-| ![The ridge's end over a gablet's verge, closed with an end cap](docs/ridge-verge-end.png) | ![The last ridge tile, 600 mm long, tipped up 10° over the two mitred hips, their tops cut down under it](docs/ridge-over-the-hips.png) |
+| ![A dry ridge's end at a gable's verge: closed over the tile's curve, the tile's thickness proud of the verge](docs/ridge-verge-end.png) | ![The last ridge tile, 600 mm long, tipped up 10° over the two mitred hips, their tops cut down under it](docs/ridge-over-the-hips.png) |
 
 ### Overhangs on the plan
 

@@ -3238,35 +3238,38 @@ def _on_edge_points(poly: list, points) -> list:
     return out
 
 
-def _merge_at(a: list, b: list, plane) -> list | None:
-    """Two closed solids meeting on a plane, b's face there inside a's and sharing an edge chain with it, as one solid
-    (None if they do not meet so)."""
-    n, off = plane
-
-    def on(f):
+def _merge_at(a: list, b: list, planes: list) -> list | None:
+    """Two closed solids meeting on planes (each (normal, offset)), on each of them b's face inside a's and sharing an
+    edge chain with it, as one solid (None if they do not meet so)."""
+    def on(f, plane):
+        n, off = plane
         return all(abs(_dot(n, p) - off) < 1e-6 for p in f["outer"])
-    fa, fb = [f for f in a if on(f)], [f for f in b if on(f)]
-    if len(fa) != 1 or len(fb) != 1:
-        return None
-    ca = _on_edge_points(fa[0]["outer"], set(fb[0]["outer"]))
-    cb = _on_edge_points(fb[0]["outer"], set(fa[0]["outer"]))[::-1]  # turned to run as a's does
-    shared = set(ca) & set(cb)
+    rest_a, rest_b, bands = list(a), list(b), []
+    for plane in planes:
+        fa, fb = [f for f in rest_a if on(f, plane)], [f for f in rest_b if on(f, plane)]
+        if len(fa) != 1 or len(fb) != 1:
+            return None
+        rest_a.remove(fa[0])
+        rest_b.remove(fb[0])
+        ca = _on_edge_points(fa[0]["outer"], set(fb[0]["outer"]))
+        cb = _on_edge_points(fb[0]["outer"], set(fa[0]["outer"]))[::-1]  # turned to run as a's does
+        shared = set(ca) & set(cb)
 
-    def apart(poly):  # (the shared corner before, the chain of its own, the shared corner after)
-        k = len(poly)
-        for i in range(k):
-            if poly[i] in shared and poly[(i + 1) % k] not in shared:
-                chain, j = [], (i + 1) % k
-                while poly[j] not in shared:
-                    chain.append(poly[j])
-                    j = (j + 1) % k
-                return poly[i], chain, poly[j]
-        return None
-    pa_, pb_ = apart(ca), apart(cb)
-    if not pa_ or not pb_ or pa_[0] != pb_[0] or pa_[2] != pb_[2]:
-        return None
-    band = [pa_[0]] + pa_[1] + [pa_[2]] + pb_[1][::-1]
-    faces = [f for f in a if not on(f)] + [f for f in b if not on(f)] + [{"outer": band}]
+        def apart(poly):  # (the shared corner before, the chain of its own, the shared corner after)
+            k = len(poly)
+            for i in range(k):
+                if poly[i] in shared and poly[(i + 1) % k] not in shared:
+                    chain, j = [], (i + 1) % k
+                    while poly[j] not in shared:
+                        chain.append(poly[j])
+                        j = (j + 1) % k
+                    return poly[i], chain, poly[j]
+            return None
+        pa_, pb_ = apart(ca), apart(cb)
+        if not pa_ or not pb_ or pa_[0] != pb_[0] or pa_[2] != pb_[2]:
+            return None
+        bands.append({"outer": [pa_[0]] + pa_[1] + [pa_[2]] + pb_[1][::-1]})
+    faces = rest_a + rest_b + bands
     points = {p for f in faces for p in f["outer"]}
     return outward([{"outer": _on_edge_points(f["outer"], points)} for f in faces])
 
@@ -3302,10 +3305,11 @@ def ridge_parts(st: dict, colors: dict | None = None) -> list[dict]:
         tipped = cocked.get(r, {})
         # the tile's curves with a corner wherever an end's planes cross them, the strips between as even as they go
         bed = lay["feet"].get(run["a"] if run["foot"] == 0 else run["b"]) if run["foot"] is not None else None
-        beds = []
+        cap = lay["caps"].get(run["a"] if run["foot"] == 0 else run["b"]) if run["foot"] is not None else None
+        beds, tile = [], None
         for name, key, poly in _section_of(plan, m, h0, arcs):
-            # under the tile, the batten or mortar stops at a verge's end fill, or (plumb) at a tipped tile's hinge
-            ends = [_inset(c) if key != "tile" and c["verge"] else c for c in (cut0, cut1)]
+            # under the tile, a bedded ridge's mortar stops at a verge's end fill, or (plumb) at a tipped tile's hinge
+            ends = [_inset(c) if key != "tile" and c["verge"] and not dry else c for c in (cut0, cut1)]
             for e, c in tipped.items():
                 if key != "tile":
                     at = tuple(c["apex"][i] - c["t"][i] * c["back"] for i in range(3))
@@ -3316,36 +3320,49 @@ def ridge_parts(st: dict, colors: dict | None = None) -> list[dict]:
             shell = _run_solid(poly, pa, u, v, w, ends, RIDGE_FACET_MIN if key == "tile" else 1e-4)
             if shell and key != "tile" and bed:
                 beds.append(shell)
+            elif shell and key == "tile":
+                tile = shell  # joined with any end caps below
             elif shell:
                 out.append(part(name, key, shell))
         if bed:  # the mortar at the foot, in the tiles' place: with a solid bed, one solid with it
             ends = [cut0, cut1]
             ends[1 - run["foot"]] = _end([bed["back"]])
             block = _run_solid(bed["section"], pa, u, v, w, ends)
-            merged = _merge_at(block, beds[0], bed["back"]) if block and solid_bed and len(beds) == 1 else None
+            merged = _merge_at(block, beds[0], [bed["back"]]) if block and solid_bed and len(beds) == 1 else None
             for shell in [merged] if merged else beds + [block] if block else beds:
                 out.append(part("Ridge mortar", "Mortar", shell))
+        # a dry ridge's end caps, the tile's thickness proud of its end and over its own curve: at a verge down to the
+        # tiles (a closed-end ridge tile), at a hip's foot down over the tiles' depth too; each one piece with the tile
+        hc = _tile_centre(plan, m) if h0 is None else h0
+        r_out = ridge["width"] / 2
+        curve = [(r_out * math.cos(a), hc + r_out * math.sin(a)) for a in arcs[0]]  # right to left
+        ends_capped = []
+        for e, c in enumerate((cut0, cut1)):
+            if dry and c["verge"]:
+                ends_capped.append((e, c["planes"], 0.0))
+            elif cap and e == run["foot"]:
+                ends_capped.append((e, c["planes"], top["thickness"] * math.sqrt(1 + m * m)))
+        for e, planes, depth in ends_capped:
+            section = curve + [(-r_out, -r_out * m - depth), (0.0, -depth), (r_out, -r_out * m - depth)]
+            section = [p for i, p in enumerate(section) if math.dist(p, section[i - 1]) > 1e-7]
+            inner = _end([(tuple(-x for x in n), -off) for n, off in planes], union=True)
+            outer = _end([(n, off + ridge["thickness"]) for n, off in planes])
+            shell = _run_solid(section, pa, u, v, w, [inner, outer] if e == 1 else [outer, inner])
+            merged = _merge_at(shell, tile, planes) if shell and tile else None
+            if merged:
+                tile = merged
+            elif shell:
+                out.append(part("Ridge end cap", "tile", shell))
+        if tile:
+            out.append(part("Ridge tiles", "tile", tile))
         fill = _end_fill(plan, m, h0, arcs[1])
         for c in (cut0, cut1):
-            if c["verge"] and fill:
+            if c["verge"] and fill and not dry:  # a bedded ridge's open end filled with mortar
                 (n, off), = c["planes"]
                 inner = _end([(tuple(-x for x in n), RIDGE_END - off)])  # parallel to the end, the fill's depth in
                 shell = _run_solid(fill, pa, u, v, w, [c, inner] if c is cut0 else [inner, c])
                 if shell:
-                    out.append(part("Ridge end cap" if dry else "Ridge end", "tile" if dry else "Mortar", shell))
-        cap = lay["caps"].get(run["a"] if run["foot"] == 0 else run["b"]) if run["foot"] is not None else None
-        if cap:  # a dry hip's end cap, the tile's thickness proud of its end: over the tile's own curve, down over the tiles' depth
-            vee = (cut0, cut1)[run["foot"]]["planes"]
-            hc = _tile_centre(plan, m) if h0 is None else h0
-            r_out = ridge["width"] / 2
-            depth = top["thickness"] * math.sqrt(1 + m * m)
-            curve = [(r_out * math.cos(a), hc + r_out * math.sin(a)) for a in arcs[0]]  # right to left
-            section = curve + [(-r_out, -r_out * m - depth), (0.0, -depth), (r_out, -r_out * m - depth)]
-            inner = _end([(tuple(-x for x in n), -off) for n, off in vee], union=True)
-            outer = _end([(n, off + ridge["thickness"]) for n, off in vee])
-            shell = _run_solid(section, pa, u, v, w, [inner, outer] if run["foot"] == 1 else [outer, inner])
-            if shell:
-                out.append(part("Ridge end cap", "tile", shell))
+                    out.append(part("Ridge end", "Mortar", shell))
         for c in tipped.values():
             out += _cocked_parts(plan, f, c, part)
         if ridge.get("iron") and run["foot"] is not None:
