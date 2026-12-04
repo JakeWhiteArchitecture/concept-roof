@@ -2992,6 +2992,27 @@ def ridge_runs(st: dict) -> list[dict]:
                 lo -= shift
             if at_gablet(b) and abs(hi - math.dist(a, b)) < 1e-6:
                 hi += shift
+        verge = None  # a hip up to a gablet's corner stops under its verge, cut on the verge's line (plan normal, out of the run)
+        if line["kind"] == "hip" and shift > 0:
+            for end, p, t_end in ((0, a, lo), (1, b, hi)):
+                face = gablet_face_at(plan, line["slopes"], p)
+                if face is None or abs(t_end - (0.0 if end == 0 else math.dist(a, b))) > 1e-6:
+                    continue
+                m = face  # the gablet's inward normal on plan: the verge lies `shift` outward of its face
+                dm = d[0] * m[0] + d[1] * m[1]
+                if abs(dm) < 1e-9:
+                    continue
+                t = ((p[0] - a[0]) * m[0] + (p[1] - a[1]) * m[1] - shift) / dm
+                # cut square across the hip where its tiles meet the verge: up the hip from where its line meets the
+                # verge's, to the nearest point of the verge's pieces standing off the roof within the tiles' width
+                meets = _verge_meet(plan, line["slopes"], a, d, plan["ridge"]["width"] / 2)
+                # the verge's nearest point to the tiles coming up the hip, past where its line meets the verge's
+                meets = [x for x in meets if (x > t - 1e-9 if end == 1 else x < t + 1e-9)]
+                if meets:
+                    t = min(meets) if end == 1 else max(meets)
+                if lo < t < hi:
+                    lo, hi = (t, hi) if end == 0 else (lo, t)
+                    verge = (end, (m[0], m[1]))
         ends = [(a[0] + d[0] * t, a[1] + d[1] * t) for t in (lo, hi)]
         foot = None
         if line["kind"] == "hip" and all(sl.get("raised") is None for sl in line["slopes"]):
@@ -2999,8 +3020,58 @@ def ridge_runs(st: dict) -> list[dict]:
             foot = 0 if z(ends[0]) < z(ends[1]) else 1
             if met((a, b)[foot]):  # its low end is where other lines meet (a hip Lapin split at a junction): no foot
                 foot = None
-        runs.append({"kind": line["kind"], "a": ends[0], "b": ends[1], "slopes": line["slopes"], "foot": foot})
+        runs.append({"kind": line["kind"], "a": ends[0], "b": ends[1], "slopes": line["slopes"], "foot": foot, "verge": verge})
     return runs
+
+
+VERGE_CLEAR = 0.01  # how far a gablet's verge must stand off the roof to stop a hip's tiles (m)
+
+
+def _verge_meet(st: dict, slopes: list[dict], a, d, half: float) -> list[float]:
+    """Where along a hip (from a, along d on plan) its tiles, `half` wide either side of it, meet a gablet's verge: the
+    distances along it of the points of the verges' pieces, every layer's, that stand more than VERGE_CLEAR over the roof's
+    top (the lower of the hip's two slopes there: a hip stands out) within that width. A verge lies on the hip slope, its
+    foot thin to nothing on the hip and its plumb lower end parallel to the hip within the tiles' width: the tiles run up
+    over the foot until their square end meets that lower end, short of overlapping it."""
+    planes = [_top_plane(st, s)[0] for s in slopes]
+    lat = (-d[1], d[0])
+    found = []
+    for slope in st["slopes"]:
+        for i in range(len(st["layers"])):
+            for solid, _, _ in gablet_verges(st, slope, i):
+                for f in solid:
+                    loop = [((p[0] - a[0]) * d[0] + (p[1] - a[1]) * d[1], (p[0] - a[0]) * lat[0] + (p[1] - a[1]) * lat[1], p[2])
+                            for p in f["outer"]]
+                    for side in (1, -1):  # the face kept within the band |across| <= half
+                        out = []
+                        for k in range(len(loop)):
+                            p, q = loop[k], loop[(k + 1) % len(loop)]
+                            fp, fq = half - side * p[1], half - side * q[1]
+                            if fp >= 0:
+                                out.append(p)
+                            if (fp >= 0) != (fq >= 0):
+                                s_ = fp / (fp - fq)
+                                out.append(tuple(p[j] + (q[j] - p[j]) * s_ for j in range(3)))
+                        loop = out
+                        if len(loop) < 3:
+                            break
+                    for along, across, z in loop if len(loop) >= 3 else []:
+                        at = (a[0] + d[0] * along + lat[0] * across, a[1] + d[1] * along + lat[1] * across)
+                        if z > min(pl(at) for pl in planes) + VERGE_CLEAR:  # where the verge stands off the roof
+                            found.append(along)
+    return found
+
+
+def gablet_face_at(st: dict, slopes: list[dict], p) -> tuple | None:
+    """The inward normal on plan of the roof end whose gablet face has a corner at p, on any of `slopes`, or None."""
+    for slope in slopes:
+        for loop in slope["loops"]:
+            for e in loop:
+                if e["kind"] == "line" and e.get("line") == "gablet" and e.get("end") is not None \
+                        and (math.dist(e["a"], p) < 1e-6 or math.dist(e["b"], p) < 1e-6):
+                    _, _, m = edge_frame(st, e["end"])
+                    return (m[0], m[1])
+    return None
 
 
 def _end(planes: list, union: bool = False, verge: bool = False) -> dict:

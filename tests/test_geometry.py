@@ -1278,6 +1278,35 @@ class Ends(unittest.TestCase):
                     self.assertLess(min(over), 1e-6 + cr.VERGE_MARGIN)       # and its foot down on them
         self.assertGreater(found, 0)
 
+    def test_a_hips_tiles_run_up_under_a_gablets_verge_to_meet_it_cut_square(self):
+        st = self.plan("L")
+        st["ends"] = {k: {"form": "gablet"} for k in cr.find_ends(st)}
+        cr.apply_ends(st)
+        plan = cr.as_plan(st)
+        half = plan["ridge"]["width"] / 2
+        shift = cr.gablet_shift(plan, len(plan["layers"]) - 1, False)
+        hips = [r for r in cr.ridge_runs(plan) if r["kind"] == "hip" and r["verge"]]
+        self.assertGreater(len(hips), 0)
+        for run in hips:
+            end, m = run["verge"]
+            top, low = (run["a"], run["b"]) if end == 0 else (run["b"], run["a"])
+            L = math.dist(low, top)
+            d = ((top[0] - low[0]) / L, (top[1] - low[1]) / L)
+            corner = min((p for p in (e[k] for slope in plan["slopes"] for loop in slope["loops"] for e in loop
+                                      if e.get("line") == "gablet" for k in ("a", "b"))
+                          if abs((p[0] - top[0]) * d[1] - (p[1] - top[1]) * d[0]) < 1e-6),
+                         key=lambda p: math.dist(p, top))  # the face corner the hip's line runs to
+            out = lambda p: (corner[0] - p[0]) * m[0] + (corner[1] - p[1]) * m[1]  # out from the gablet face (m points in)
+            self.assertGreater(out(top), 1e-3)                                    # short of the gablet face
+            self.assertLess(out(top), shift - 1e-3)                               # past the verge's line, up under it
+            # the square end's corners stay short of the face too
+            for s in (1, -1):
+                self.assertGreater(out((top[0] - d[1] * half * s, top[1] + d[0] * half * s)), 0)
+            # and it meets the verge: nothing of the verge stands off the roof within the tiles' width below its end
+            meets = cr._verge_meet(plan, run["slopes"], low, d, half)
+            self.assertTrue(meets)
+            self.assertAlmostEqual(min(meets), L, places=6)
+
     def test_a_half_hip_is_a_gable_below_and_a_hip_slope_above(self):
         st = self.plan("L")
         st["ends"] = {"e1": {"form": "half", "height": 1.0}}
