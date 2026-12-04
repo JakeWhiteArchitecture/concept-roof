@@ -105,9 +105,38 @@ SHAPES = {
 }
 
 
+def quarter(r):
+    """The rise of a quarter circle's arc off its chord, bulging to the chord's right (out of an anticlockwise plan)."""
+    return -r * (1 - math.cos(math.pi / 4))
+
+
+def straight(corners):
+    """A plan's outline as wall lines (a, b, rise), every wall straight."""
+    return [(a, b, 0.0) for a, b in zip(corners, corners[1:] + corners[:1])]
+
+
+# Plans read from their walls, no roof sketch: wall lines (a, b, rise), anticlockwise
+WALL_PLANS = {
+    "rect": straight(RECT),
+    "L": straight(L_PLAN[0]),
+    "T": straight(T_PLAN[0]),
+    "U": straight(U_PLAN[0]),
+    "apse": [((0, 0), (8, 0), 0), ((8, 0), (11, 3), quarter(3)), ((11, 3), (8, 6), quarter(3)), ((8, 6), (0, 6), 0),
+             ((0, 6), (0, 0), 0)],
+    "circle": [((8, 4), (4, 8), quarter(4)), ((4, 8), (0, 4), quarter(4)), ((0, 4), (4, 0), quarter(4)),
+               ((4, 0), (8, 4), quarter(4))],
+    # an L whose wing ends in a half round, its walls running on into it along its tangent
+    "L-round-end": [((0, 6), (6, 6), 0), ((6, 6), (6, 0), 0), ((6, 0), (12, 0), -3.0), ((12, 0), (12, 12), 0),
+                    ((12, 12), (0, 12), 0), ((0, 12), (0, 6), 0)],
+    # an L with its inside corner rounded: a concave quarter circle (radius 3) between the two walls
+    "L-round-inside": [((0, 6), (3, 6), 0), ((3, 6), (6, 3), -quarter(3)), ((6, 3), (6, 0), 0), ((6, 0), (12, 0), 0),
+                       ((12, 0), (12, 12), 0), ((12, 12), (0, 12), 0), ((0, 12), (0, 6), 0)],
+}
+
+
 BASE = {"corners": RECT, "kinds": RECT_KINDS, "pitch": 35.0, "eaves": 0.3, "gable": 0.2, "walls": "cavity", "layers": "four",
         "not_structural": (), "fill": True, "plate": True, "match": True, "cut": None, "soffit": None, "ends": None,
-        "origin": (0.0, 0.0), "refuse": False, "ridge": "dry", "apex": "mitre"}  # ridge: the ridge and hip tiles' fixing, or None for none
+        "origin": (0.0, 0.0), "refuse": False, "ridge": "dry", "apex": "mitre", "lines": None}  # ridge: the ridge and hip tiles' fixing, or None for none
 
 
 def case(name, **changes):
@@ -156,6 +185,10 @@ def cases():
     c += [case(f"shape-{name}", corners=corners, kinds=kinds) for name, (corners, kinds) in SHAPES.items()]
     c += [case("shape-hexagon-default", corners=SHAPES["hexagon"][0], kinds=SHAPES["hexagon"][1], walls="default", layers="default"),
           case("shape-circle-plywood-28", corners=SHAPES["circle"][0], kinds=SHAPES["circle"][1], layers="plywood", pitch=28.0)]
+    # read from the walls alone, no roof sketch: every edge an eave, curves in chords (a cone over a round wall)
+    c += [case(f"walls-{name}", lines=lines, kinds=None) for name, lines in WALL_PLANS.items()]
+    c += [case("walls-L-round-end-gable", lines=WALL_PLANS["L-round-end"], kinds=None, ends=["gable"]),
+          case("walls-L-gablet-ends", lines=WALL_PLANS["L"], kinds=None, ends=["gablet", "gablet"])]
     c += [case("origin-1km", origin=(1000.0, 1000.0)),
           case("origin-400km", origin=(400000.0, 400000.0), refuse=True)]  # Lapin takes no body more than 10 km out
     return c
@@ -163,9 +196,15 @@ def cases():
 
 def build_case(k: dict) -> dict:
     """Make the project, read the sketch as the wizard would, set the case's options and build."""
-    corners = [(x + k["origin"][0], y + k["origin"][1]) for x, y in k["corners"]]
-    ctx = lt.project(corners, k["kinds"], k["pitch"], k["eaves"], k["gable"], k["walls"], k["layers"], k["not_structural"])
-    st = cr.sketch_settings(ctx["sketch"])
+    ox, oy = k["origin"]
+    if k["lines"]:  # read from the walls, as the wizard does from walls selected
+        ctx = lt.wall_project([((a[0] + ox, a[1] + oy), (b[0] + ox, b[1] + oy), rise) for a, b, rise in k["lines"]], k["walls"])
+        st = cr.walls_settings(ctx["walls"], pitch=k["pitch"], eaves_overhang=k["eaves"], gable_overhang=k["gable"],
+                               layers=lt.LAYERS[k["layers"]])
+    else:
+        corners = [(x + ox, y + oy) for x, y in k["corners"]]
+        ctx = lt.project(corners, k["kinds"], k["pitch"], k["eaves"], k["gable"], k["walls"], k["layers"], k["not_structural"])
+        st = cr.sketch_settings(ctx["sketch"])
     st["fill"]["on"] = k["fill"]
     st["plate"]["on"] = k["plate"]
     st["plate"]["match"] = k["match"]

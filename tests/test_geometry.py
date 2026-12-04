@@ -1372,3 +1372,180 @@ class Overhangs(unittest.TestCase):
     def test_an_unmoved_outline_changes_nothing(self):
         st = plan_settings("L", walls=True)
         self.assertFalse(cr.overhangs_from(st, cr.overhang_outline(st)))
+
+
+def curved_settings(segments, walls=True, pitch=35.0):
+    """A Concept Roof read from wall lines ({a, b, rise}, a curved wall's rise off its chord) as walls_settings reads
+    them, with no Lapin: on a convex plan the slopes are the eaves' envelope. Each edge's wall is the segment's own."""
+    outline, curves, smooth = cr.curved_outline(segments)
+    n = len(outline)
+    st = cr.new_settings(outline, ["eave"] * n, base_z=3.0, storey="storey", pitch=pitch, eaves_overhang=0.3, gable_overhang=0.2)
+    if any(curves):
+        st["curves"], st["smooth"] = curves, smooth
+    cr.plan_slopes(st)
+    st["plate"]["on"] = walls
+    if walls:
+        st["walls"] = {}
+        for k in range(n):
+            c = curves[k]
+            st["walls"][f"e{k}"] = dict(WALL, id=f"arc{c['centre']}" if c else f"w{k}", skins=[dict(s) for s in WALL["skins"]])
+    cr.fit_layers(st)
+    return st
+
+
+def quarter(r):
+    return -r * (1 - math.cos(math.pi / 4))
+
+
+APSE = [{"a": (0, 0), "b": (8, 0), "rise": 0}, {"a": (8, 0), "b": (11, 3), "rise": quarter(3)},
+        {"a": (11, 3), "b": (8, 6), "rise": quarter(3)}, {"a": (8, 6), "b": (0, 6), "rise": 0}, {"a": (0, 6), "b": (0, 0), "rise": 0}]
+CIRCLE = [{"a": (8, 4), "b": (4, 8), "rise": quarter(4)}, {"a": (4, 8), "b": (0, 4), "rise": quarter(4)},
+          {"a": (0, 4), "b": (4, 0), "rise": quarter(4)}, {"a": (4, 0), "b": (8, 4), "rise": quarter(4)}]
+
+
+class CurvedPlans(unittest.TestCase):
+    """Plans read from curved walls: chords by Lapin's rule, slopes meeting as a cone's, one plate along a curve."""
+
+    def test_chords_follow_lapins_rule(self):
+        r = 3.0
+        step = 2 * math.acos(1 - 0.001 / r)
+        self.assertEqual(cr.chord_count(r, math.pi / 2), math.ceil(math.pi / 2 / step))
+        self.assertEqual(cr.chord_count(0.001, math.pi), 12)              # a tiny curve: no chord turning more than 15°
+        self.assertEqual(cr.chord_count(1000.0, math.pi / 2), 180)        # a huge one: no chord turning less than half a degree
+        self.assertEqual(cr.chord_count(r, 1e-9), 1)
+
+    def test_an_arc_from_its_rise(self):
+        half = cr.arc_of((0, 0), (6, 0), 3.0)                             # a half round to the left of its chord
+        self.assertAlmostEqual(half["radius"], 3.0)
+        self.assertAlmostEqual(half["centre"][0], 3.0)
+        self.assertAlmostEqual(half["centre"][1], 0.0)
+        self.assertAlmostEqual(half["sweep"], math.pi)
+        self.assertEqual(half["sense"], -1)                               # from (0, 0) round by (3, 3): clockwise
+        q = cr.arc_of((8, 0), (11, 3), quarter(3))                        # bulging to the chord's right
+        self.assertAlmostEqual(q["radius"], 3.0)
+        self.assertAlmostEqual(math.dist(q["centre"], (8, 3)), 0.0)
+        self.assertAlmostEqual(q["sweep"], math.pi / 2)
+
+    def test_chords_touch_the_curve_and_a_straight_wall_runs_on_along_its_tangent(self):
+        outline, curves, smooth = cr.curved_outline(APSE)
+        self.assertGreater(cr.signed_area(outline), 0)                    # anticlockwise
+        n = len(outline)
+        for k in range(n):
+            if curves[k]:
+                c, r = curves[k]["centre"], curves[k]["radius"]
+                a, b = outline[k], outline[(k + 1) % n]
+                d = math.dist(a, b)
+                off = abs((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])) / d
+                self.assertAlmostEqual(off, r, places=9)                  # every chord touches the arc
+        # the straight walls take the curve's half chords at its ends: no corner where a wall runs on into the curve
+        self.assertNotIn([8.0, 0.0], outline)
+        self.assertNotIn([8.0, 6.0], outline)
+        n_q = cr.chord_count(3.0, math.pi / 2)                            # each quarter wall's chords
+        # each quarter: its chords and a half chord at either end; the end halves run on in the straight walls, and the two
+        # halves where the quarters meet on one tangent are one chord
+        self.assertEqual(sum(1 for c in curves if c), 2 * n_q - 1)
+        self.assertEqual(sum(smooth), 2 * n_q)                             # its corners, each smooth
+
+    def test_a_cones_slopes_meet_at_one_point_over_the_centre_on_creases(self):
+        st = curved_settings(CIRCLE, walls=False)
+        lines = st["lines"]
+        self.assertTrue(lines)
+        self.assertTrue(all(line["kind"] == "crease" for line in lines))    # a round plan: no hips, all creases
+        tops = [p for line in lines for p in (line["a"], line["b"]) if math.dist(p, (4, 4)) < 1e-6]
+        self.assertEqual(len(tops), len(lines))                            # every crease runs up to the apex
+
+    def test_the_apses_cone_meets_the_main_roof_on_its_ridge(self):
+        st = curved_settings(APSE, walls=False)
+        kinds = sorted({line["kind"] for line in st["lines"]})
+        self.assertIn("crease", kinds)
+        self.assertIn("ridge", kinds)
+        self.assertNotIn("valley", kinds)
+        self.assertEqual(cr.check(st), [])
+
+    def test_a_curved_wall_carries_one_plate_along_its_chords(self):
+        st = curved_settings(APSE)
+        runs = cr.plate_runs(st)
+        curved = [r for r in runs if len(r) > 1]
+        self.assertEqual(len(curved), 1)                                   # the half round: one run of chords
+        self.assertEqual(len(runs), 4)                                     # and the three straight eaves
+        self.assertEqual(len(cr.plate_keys(st)), 4)
+        run = curved[0]
+        faces = cr.plan_plate_faces(st, run[0])
+        self.assertEqual(cr.open_edges(faces), 0)
+        for k in run[1:]:
+            self.assertIsNone(cr.plan_plate_faces(st, k))                  # made once, for the first chord
+        p = cr.plate_of(st, f"e{run[0]}")
+        r = 3.0
+        mid = r - (p["h0"] + p["h1"]) / 2
+        # nearly a half ring (each end a mitre on the bisector with the straight plate before and after)
+        expected = math.pi * mid * (p["h1"] - p["h0"]) * (p["top"] - p["bottom"])
+        self.assertAlmostEqual(cr.signed_volume(faces) / expected, 1.0, delta=0.02)
+        far = [math.dist(q[:2], (8, 3)) for f in faces for q in f["outer"]]
+        # its faces in from the curve as the wall's, its corners no more than Lapin's chord tolerance (1 mm) off
+        self.assertLess(max(far), r - p["h0"] + 1.5e-3)
+        self.assertGreater(min(far), r - p["h1"] - 1e-6)
+
+    def test_four_quarter_walls_carry_four_plates_mitred_where_they_meet(self):
+        st = curved_settings(CIRCLE)
+        st["walls"] = {k: dict(w, id=f"q{i}") for i, (k, w) in enumerate(sorted(st["walls"].items(), key=lambda kv: int(kv[0][1:])))}
+        for k, c in enumerate(st["curves"]):  # each quarter's chords under that quarter's wall
+            q = int(((math.atan2(st["outline"][k][1] - 4, st["outline"][k][0] - 4) - math.atan2(0, 4)) % (2 * math.pi)) // (math.pi / 2 + 1e-9))
+            st["walls"][f"e{k}"]["id"] = f"q{q}"
+        runs = cr.plate_runs(st)
+        self.assertEqual(sum(len(r) for r in runs), len(st["outline"]))
+        self.assertTrue(all(len(r) > 1 for r in runs))
+        total = 0.0
+        for run in runs:
+            faces = cr.plan_plate_faces(st, run[0])
+            self.assertEqual(cr.open_edges(faces), 0)
+            total += cr.signed_volume(faces)
+        p = cr.plate_of(st, "e0")
+        ring = 2 * math.pi * (4 - (p["h0"] + p["h1"]) / 2) * (p["h1"] - p["h0"]) * (p["top"] - p["bottom"])
+        self.assertAlmostEqual(total / ring, 1.0, delta=0.01)              # the plates together: the whole ring, no gap or overlap
+
+
+# Lapin's roof preview over an L read from its walls, every edge an eave (pitch 35°, overhang 0.3), as outline_preview got it
+L_WALLS = [(0, 0), (10, 0), (10, 4), (4, 4), (4, 9), (0, 9)]
+L_WALLS_PREVIEW = {
+    "kinds": ["eave"] * 6,
+    "eaves": [[-0.3, -0.3], [10.3, -0.3], [10.3, 4.3], [4.3, 4.3], [4.3, 9.3], [-0.3, 9.3]],
+    "lines": [{"kind": "hip", "a": [10.3, -0.3], "b": [8, 2]}, {"kind": "ridge", "a": [8, 2], "b": [2, 2]},
+              {"kind": "hip", "a": [-0.3, -0.3], "b": [2, 2]}, {"kind": "hip", "a": [10.3, 4.3], "b": [8, 2]},
+              {"kind": "valley", "a": [4.3, 4.3], "b": [2, 2]}, {"kind": "hip", "a": [4.3, 9.3], "b": [2, 7]},
+              {"kind": "ridge", "a": [2, 7], "b": [2, 2]}, {"kind": "hip", "a": [-0.3, 9.3], "b": [2, 7]}]}
+
+
+class InsideCorners(unittest.TestCase):
+    """A plan with inside corners read from its walls: Lapin's own roof over it gives the lines (outline_preview)."""
+
+    def setUp(self):
+        self.asked = []
+        self.real = cr.outline_preview
+
+        def fake(outline, st):
+            self.asked.append([list(p) for p in outline])
+            return L_WALLS_PREVIEW
+        cr.outline_preview = fake
+
+    def tearDown(self):
+        cr.outline_preview = self.real
+
+    def test_an_l_read_from_its_walls_takes_lapins_valley_and_hips(self):
+        st = curved_settings([{"a": a, "b": b, "rise": 0} for a, b in zip(L_WALLS, L_WALLS[1:] + L_WALLS[:1])], walls=True)
+        self.assertEqual(len(self.asked), 1)                               # Lapin asked once, for the walls' outline
+        self.assertEqual(self.asked[0], [list(map(float, p)) for p in L_WALLS])
+        kinds = sorted(line["kind"] for line in st["lines"])
+        self.assertEqual(kinds.count("valley"), 1)
+        self.assertEqual(kinds.count("ridge"), 2)
+        self.assertEqual(kinds.count("hip"), 5)
+        self.assertEqual(len(st["slopes"]), 6)
+        self.assertEqual(cr.check(st), [])
+        for i in range(len(st["layers"])):
+            self.assertEqual(cr.open_edges(cr.plan_layer_faces(st, i)), 0)
+        self.assertEqual(len(cr.plate_keys(st)), 6)                        # a plate under each wall, mitred under hips and valley
+        for key in cr.plate_keys(st):
+            self.assertEqual(cr.open_edges(cr.plan_plate_faces(st, int(key[1:]))), 0)
+
+    def test_a_convex_plan_needs_no_preview(self):
+        curved_settings(APSE, walls=False)
+        self.assertEqual(self.asked, [])

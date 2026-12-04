@@ -66,6 +66,26 @@ def project(corners, kinds, pitch: float, eaves: float, gable: float, walls: str
     return {"storey": storey.id, "walls": ids, "sketch": sketch}
 
 
+def wall_project(lines, walls: str = "cavity", height: float = 2.7) -> dict:
+    """A new project with walls along `lines` ((a, b, rise): a curved wall's rise off its chord, to the left of a → b
+    when positive, as Lapin keeps it) and no roof sketch. Returns {storey, walls}."""
+    lapin.call("project.new", {})
+    storey = lapin.model.storey()
+    have = {n["name"] for n in cr.snapshot()["nodes"] if n["type"] == "IfcMaterial"}
+    for name, color in COLORS.items():
+        if name not in have:
+            lapin.material.create(name=name, color=color)
+    with lapin.batch("Walls") as b:
+        for (x1, y1), (x2, y2), rise in lines:
+            lapin.architecture.add_wall(storey_id=storey.id, x1=x1, y1=y1, x2=x2, y2=y2, height=height, arc=rise)
+    ids = [r.id for r in b.results]
+    if WALLS[walls]:
+        wall_type = cr.plain(lapin.architecture.create_wall_type(name=f"Test {walls}", layers=[
+            {"material": m, "thickness": t, "core": core} for m, t, core in WALLS[walls]]))["id"]
+        lapin.architecture.set_wall_type(ids=ids, type_id=wall_type)
+    return {"storey": storey.id, "walls": ids}
+
+
 def problems(ids: list[str] | None = None) -> dict[str, list]:
     """Elements Lapin reports a problem with (a boolean that failed, a body it could not make), by id."""
     render = cr.plain(lapin.snapshot()).get("render") or []

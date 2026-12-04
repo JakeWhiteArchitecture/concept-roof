@@ -7,6 +7,8 @@ A gable roof on a rectangle, or a roof on any plan with valleys and hips (one pi
 
 How to use it: draw a roof with Lapin's Roof tool (the "sketch"), select it (and, if you like, the walls under it),
 then run this tool. A wizard opens. Apply builds the layered roof, attaches the walls and removes the sketch.
+Or select the walls round the building alone (straight or curved; a plan with inside corners too) and run the tool:
+the roof is read from the walls, hipped all round, a cone over a curved wall.
 Select a Concept Roof and run the tool again to change it.
 
 The file has five parts, in this order:
@@ -266,10 +268,40 @@ def warnings(st: dict) -> list[str]:
 # ---------------------------------------------------------------------------
 
 def plate_keys(st: dict) -> list[str]:
-    """The keys of the eaves that can carry a wall plate: "eave_a" and "eave_b" on a rectangle, "e3" for outline edge 3."""
+    """The keys of the eaves that can carry a wall plate: "eave_a" and "eave_b" on a rectangle, "e3" for outline edge 3;
+    a curved wall's chords carry one plate, keyed by the first of them (plate_runs)."""
     if st.get("slopes"):
-        return [f"e{k}" for k, kind in enumerate(st["kinds"]) if kind == "eave"]
+        return [f"e{run[0]}" for run in plate_runs(st)]
     return ["eave_a", "eave_b"]
+
+
+def plate_runs(st: dict) -> list[list[int]]:
+    """The eave edges of a plan, each run carrying one wall plate: a straight eave alone, a curved wall's chords together
+    (in order round the plan), so the plate under a curved wall is one member following it."""
+    kinds, curves = st["kinds"], st.get("curves") or []
+    walls = st.get("walls") or {}
+    n = len(kinds)
+
+    def curve(k):  # the curve edge k lies on and the wall under it, or None for a straight edge
+        c = curves[k] if k < len(curves) else None
+        if not c or kinds[k] != "eave":
+            return None
+        return (round(c["centre"][0], 6), round(c["centre"][1], 6), round(c["radius"], 6), (walls.get(f"e{k}") or {}).get("id"))
+    eaves = [k for k in range(n) if kinds[k] == "eave"]
+    if not eaves:
+        return []
+    # start where a run begins: an eave whose edge before is on another curve (or none), else the whole loop is one curve
+    start = next((k for k in eaves if curve(k) is None or curve((k - 1) % n) != curve(k)), eaves[0])
+    runs: list[list[int]] = []
+    for step in range(n):
+        k = (start + step) % n
+        if kinds[k] != "eave":
+            continue
+        if runs and curve(k) is not None and runs[-1][-1] == (k - 1) % n and curve(runs[-1][-1]) == curve(k):
+            runs[-1].append(k)
+        else:
+            runs.append([k])
+    return runs
 
 
 def edge_key(st: dict, kind: str) -> str | None:
@@ -1372,15 +1404,47 @@ def plate_region(st: dict, k: int, p: dict) -> list | None:
 
 
 def plan_plate_faces(st: dict, k: int) -> list[dict] | None:
-    """The wall plate under eave k as a closed solid; None when that eave has none."""
+    """The wall plate under eave k as a closed solid; None when that eave has none. Under a curved wall's chords, one
+    plate following them all, made for the first of them (none for the others)."""
     p = plate_of(st, f"e{k}")
     if not p:
         return None
+    run = next((r for r in plate_runs(st) if k in r), [k])
+    if len(run) > 1:
+        return _curved_plate_faces(st, run, p) if k == run[0] else None
     region = plate_region(st, k, p)
     if not region:
         return None
     section = [(p["h0"], p["bottom"]), (p["h1"], p["bottom"]), (p["h1"], p["top"]), (p["h0"], p["top"])]
     return weld(sweep(section, [region], edge_frame(st, k), st["base_z"]))
+
+
+def _curved_plate_faces(st: dict, run: list[int], p: dict) -> list[dict] | None:
+    """One wall plate under a run of a curve's chords: its outer and inner faces h0 and h1 in from each chord, meeting on
+    the bisectors of the chords' corners (as the wall's own curve is laid), its ends as plate_ends gives the run's first
+    and last chords' (a mitre with another eave, a stop at a gable wall), upright from its bottom to its top."""
+    sides = []
+    for h in (p["h0"], p["h1"]):
+        lines = []
+        for k in run:
+            o, d, m = edge_frame(st, k)
+            lines.append(((o[0] + m[0] * h, o[1] + m[1] * h), d))
+        (s0, sd, _), (s1, ed, _) = plate_ends(st, run[0])[0], plate_ends(st, run[-1])[1]
+        pts = [_meet(*lines[0], s0, sd)] + [_meet(*lines[j], *lines[j + 1]) for j in range(len(lines) - 1)] \
+            + [_meet(*lines[-1], s1, ed)]
+        if None in pts:
+            return None
+        sides.append(pts)
+    poly = sides[0] + sides[1][::-1]
+    if abs(signed_area(poly)) < 1e-6:
+        return None
+    poly = anticlockwise(poly)
+    z0, z1 = st["base_z"] + p["bottom"], st["base_z"] + p["top"]
+    faces = [{"outer": [(x, y, z0) for x, y in poly[::-1]]}, {"outer": [(x, y, z1) for x, y in poly]}]
+    for i in range(len(poly)):
+        (ax, ay), (bx, by) = poly[i], poly[(i + 1) % len(poly)]
+        faces.append({"outer": [(ax, ay, z0), (bx, by, z0), (bx, by, z1), (ax, ay, z1)]})
+    return weld(faces)
 
 
 def fill_stop(wall: dict | None) -> float:
@@ -2715,6 +2779,30 @@ def walls_settings(wall_ids: list[str], pitch: float = 35.0, eaves_overhang: flo
     return st
 
 
+class _Preview(Exception):
+    """Ends the step a preview roof was made in, undoing it."""
+
+
+def outline_preview(outline: list, st: dict) -> dict:
+    """Lapin's roof preview over an outline with no roof of its own (a plan read from its walls): a hip roof over it at
+    the settings' pitch and overhangs, every edge an eave, made, read and undone in one step that leaves nothing behind
+    (in the Script panel's own step, deleted too). Its eaves' outline and lines, as sketch_settings reads a sketch's."""
+    got: dict = {}
+    try:
+        with lapin.step("Concept Roof preview"):
+            made = plain(lapin.architecture.add_roof(points=[[float(x), float(y)] for x, y in outline], storey_id=st["storey"]))
+            rid = made["id"] if isinstance(made, dict) else made
+            got.update(plain(lapin.query("architecture.roofPreview", {"id": rid, "attrs": {
+                "pitch": st["pitch"], "overhang": st["eaves_overhang"], "gableOverhang": st["gable_overhang"]}})) or {})
+            lapin.element.delete(ids=[rid])
+            raise _Preview
+    except _Preview:
+        pass
+    if got.get("problem"):
+        raise ConceptRoofError(f"Lapin's roof gives no slopes for this plan: {got['problem']}")
+    return got
+
+
 def plan_slopes(st: dict) -> None:
     """The slopes of a roof on a plan read from its walls: worked out here on a convex plan (curved or not), from Lapin's
     roof otherwise."""
@@ -2722,8 +2810,10 @@ def plan_slopes(st: dict) -> None:
     eaves = offset_outline(outline, [st["eaves_overhang"] if k == "eave" else st["gable_overhang"] for k in kinds])
     if is_convex(outline):
         lines = envelope_lines(eaves, kinds)
-    else:
-        raise ConceptRoofError("A plan with inside corners read from its walls is not done yet: draw a roof sketch.")
+    else:  # inside corners: Lapin's own roof over the outline (its curves' chords) gives the ridges, hips and valleys
+        preview = outline_preview(outline, st)
+        eaves = preview.get("eaves") or eaves
+        lines = roof_lines(outline, kinds, eaves, preview.get("lines") or [])
     st["slopes"] = slopes_from_lines(outline, kinds, eaves, lines, smooth=smooth)
     named = {}
     for slope in st["slopes"]:
@@ -4133,12 +4223,15 @@ def fit_walls(st: dict, roof_id: str) -> None:
     rise = plan_ridge_height(st) if is_plan(st) else frame_of(st)["span"] / 2 * math.tan(math.radians(st["pitch"]))
     ridge = st["base_z"] + rise
     top = ridge + sum(layer["thickness"] for layer in st["layers"]) / math.cos(math.radians(st["pitch"])) + 0.3
+    bases = {}  # read before any change: one look at the model, not one for each wall
     for wall in walls:
-        lapin.architecture.clear_layer_extents(id=wall)
-        lapin.architecture.detach_from_roof(ids=[wall], mode="none")
-        attrs = plain(lapin.model[wall].attrs)
-        base = storeys.get(lapin.model[wall].storey, 0.0) + float(attrs.get("baseOffset") or 0)
-        lapin.element.update(id=wall, attrs={"height": round(top - base, 4)})
+        element = lapin.model[wall]
+        bases[wall] = storeys.get(element.storey, 0.0) + float(plain(element.attrs).get("baseOffset") or 0)
+    with lapin.batch("Fit the walls"):  # one change: Lapin works each wall out again once
+        for wall in walls:
+            lapin.architecture.clear_layer_extents(id=wall)
+            lapin.architecture.detach_from_roof(ids=[wall], mode="none")
+            lapin.element.update(id=wall, attrs={"height": round(top - bases[wall], 4)})
     so.above(walls, [roof_id] + list((st.get("made") or {}).values()))
 
 
@@ -4287,10 +4380,13 @@ def starting_point() -> tuple[dict, str | None]:
     selected = [e.id for e in lapin.selection()]
     roofs = [i for i in selected if kinds.get(i, {}).get("type") == "IfcRoof"]
     walls = [i for i in selected if kinds.get(i, {}).get("type") == "IfcWall"]
+    if not roofs and len(walls) >= 2:  # walls alone: the roof read from them (a curved wall's arc its own)
+        return walls_settings(walls), None
     if not roofs:  # nothing selected: the only roof in the model will do
         roofs = [n["id"] for n in snap["nodes"] if n["type"] == "IfcRoof"]
         if len(roofs) != 1:
-            raise ConceptRoofError("Select a roof first: one drawn with Lapin's Roof tool, or a Concept Roof to change.")
+            raise ConceptRoofError("Select a roof first (one drawn with Lapin's Roof tool, or a Concept Roof to change), "
+                                   "or the walls round the building.")
     roof_id = roofs[0]
     attrs = plain(lapin.model[roof_id].attrs)
     if is_concept_roof(attrs):
