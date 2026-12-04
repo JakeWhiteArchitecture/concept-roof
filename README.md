@@ -33,7 +33,7 @@ Stage 1 built **a gable roof on a rectangle**; stage 2 adds the wall plates and 
 | The walls cropped to the roof skin by skin, the plate's skin under the plate | Gutters |
 | Half-round ridge and hip tiles, dry ridge or mortar bedded (a solid bed, or along the edges), hip irons if wanted | Other ridge profiles (angled, segmental), dry-fix hip rolls and ridge vents |
 | Reopen a Concept Roof to change it; it is rebuilt in place | |
-| A roof read from the walls alone, no sketch: hipped all round, a plan with inside corners too, a cone over a curved wall (its chords by Lapin's own rule, meeting on creases) | Ends other than hips on a curved plan's round end |
+| A roof read from the walls alone, no sketch: hipped all round, a plan with inside corners too (a wing ending in a half round among them), a cone over a curved wall (its chords by Lapin's own rule, meeting on creases) | Ends other than hips on a curved plan's round end |
 | One wall plate along a curved wall, following its chords | |
 
 **It needs [Solid Operations](https://github.com/JakeWhiteArchitecture/solid-operations)** (see `requirements.txt`),

@@ -2814,6 +2814,130 @@ def outline_preview(outline: list, st: dict) -> dict:
     return got
 
 
+# LAPIN-WORKAROUND L-21: Lapin's roof preview leaves out a wing's ridge where the wing ends in a half round as wide as
+# itself. Once it does not, plan_slopes can send the outline with its curves' chords as it is: drop _coarse_curves and
+# _cone_lines. Every chord of a curve touches the arc, so the slopes of a curve (and of the straight eaves running on
+# from it along its tangent) all meet in one point over its centre, whatever polygon touching the arc it is laid in:
+# Lapin is given a few such sides for each curve (a half square for a half round), and the lines it draws inside the
+# curve's wedge are swapped for the creases from each chord's corner to that point.
+CONE_STEP = math.pi / 2  # the widest turn one side of a curve's coarse polygon takes
+
+
+def _curve_runs(curves: list, n: int) -> list[list[int]]:
+    """The outline's edges on one curve, in runs of neighbours in order round the plan (a run may wrap past edge 0)."""
+    def key(k):
+        c = curves[k] if k < len(curves) else None
+        return None if not c else (round(c["centre"][0], 6), round(c["centre"][1], 6), round(c["radius"], 6))
+    keys = [key(k) for k in range(n)]
+    if all(keys[k] is not None and keys[k] == keys[0] for k in range(n)):
+        return [list(range(n))]
+    start = next((k for k in range(n) if keys[k] is None or keys[k - 1] != keys[k]), 0)
+    runs: list[list[int]] = []
+    for step in range(n):
+        k = (start + step) % n
+        if keys[k] is None:
+            continue
+        if runs and runs[-1][-1] == (k - 1) % n and keys[runs[-1][-1]] == keys[k]:
+            runs[-1].append(k)
+        else:
+            runs.append([k])
+    return runs
+
+
+def _coarse_curves(outline: list, kinds: list[str], curves: list | None, smooth: list | None) -> tuple[list, list] | None:
+    """The outline with each curve a cone can roof whole laid in a few sides touching it, and each such curve's cone:
+    {centre, radius, start, sweep, corners}, corners being the outline's corners on it (its chords' ends). A curve
+    qualifies when it is an eave, bulges out, turns no more than half round, and runs on at both ends into a straight
+    eave along its tangent. None when none does."""
+    n = len(outline)
+    if not curves or not smooth or signed_area(outline) <= 0:
+        return None
+    cones = []
+    for run in _curve_runs(curves, n):
+        first, last = run[0], run[-1]
+        before, after = (first - 1) % n, (last + 1) % n
+        if len(run) >= n - 1 or curves[before] or (after < len(curves) and curves[after]):
+            continue
+        if any(kinds[k] != "eave" for k in run + [before, after]) or not (smooth[first] and smooth[after]):
+            continue
+        c, r = curves[first]["centre"], curves[first]["radius"]
+        corners = [(first + i) % n for i in range(len(run) + 1)]
+        bulges = all((outline[(k + 1) % n][0] - outline[k][0]) * (c[1] - outline[k][1])
+                     - (outline[(k + 1) % n][1] - outline[k][1]) * (c[0] - outline[k][0]) > 0 for k in run)
+        far = math.dist(outline[first], c)
+        if not bulges or far <= r:
+            continue
+        delta = 2 * math.acos(min(1.0, r / far))  # each chord's turn: its corners lie r / cos(delta / 2) out
+        sweep = len(corners) * delta
+        if sweep > math.pi + 1e-6:
+            continue
+        start = math.atan2(outline[first][1] - c[1], outline[first][0] - c[0]) - delta / 2
+        cones.append({"centre": [c[0], c[1]], "radius": r, "start": start, "sweep": sweep, "corners": corners})
+    if not cones:
+        return None
+    by_first = {cone["corners"][0]: cone for cone in cones}
+    skip = {k for cone in cones for k in cone["corners"]}
+    rough = []
+    for k in range(n):
+        cone = by_first.get(k)
+        if cone:
+            m = max(1, math.ceil(cone["sweep"] / CONE_STEP - 1e-9))
+            step = cone["sweep"] / m
+            far = cone["radius"] / math.cos(step / 2)
+            c = cone["centre"]
+            rough += [[c[0] + far * math.cos(cone["start"] + (j + 0.5) * step),
+                       c[1] + far * math.sin(cone["start"] + (j + 0.5) * step)] for j in range(m)]
+        elif k not in skip:
+            rough.append(list(outline[k]))
+    return rough, cones
+
+
+def _cone_lines(lines: list[dict], cones: list[dict], eaves: list, overhang: float) -> list[dict] | None:
+    """Lapin's lines over the coarse outline, with the lines inside each curve's wedge swapped for the creases from the
+    curve's eave corners (on the fine outline's eaves) to the point over its centre. None when Lapin's lines there do
+    not all run from that point out to the eaves: the curve's slopes would not meet in it whole."""
+    tol = 20 * PREVIEW_ROUNDING
+    out = [dict(x) for x in lines]
+    for cone in cones:
+        c = cone["centre"]
+        u0 = (math.cos(cone["start"]), math.sin(cone["start"]))
+        u1 = (math.cos(cone["start"] + cone["sweep"]), math.sin(cone["start"] + cone["sweep"]))
+        reach = cone["radius"] + overhang - tol
+
+        def sides(p):  # how far p lies inside each of the wedge's two edges
+            d = (p[0] - c[0], p[1] - c[1])
+            return u0[0] * d[1] - u0[1] * d[0], d[0] * u1[1] - d[1] * u1[0]
+
+        def fits(p):  # an end Lapin may give inside the wedge: the point over the centre, or out at the eaves
+            return math.dist(p, c) < tol or math.dist(p, c) >= reach
+        kept = []
+        for line in out:
+            a, b = line["a"], line["b"]
+            lo, hi = 0.0, 1.0
+            for fa, fb in zip(sides(a), sides(b)):  # the part of a → b with f > 0 on both edges
+                if fa <= 1e-6 and fb <= 1e-6:
+                    lo, hi = 1.0, 0.0
+                    break
+                if fa <= 1e-6 or fb <= 1e-6:
+                    t = fa / (fa - fb)
+                    lo, hi = (max(lo, t), hi) if fa <= 1e-6 else (lo, min(hi, t))
+            if hi - lo <= 1e-9:
+                kept.append(line)
+                continue
+            at = lambda t: [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]  # noqa: E731
+            if not (fits(at(lo)) and fits(at(hi))):
+                return None
+            for t0, t1 in ((0.0, lo), (hi, 1.0)):
+                if t1 - t0 > 1e-9:
+                    kept.append({"kind": line["kind"], "a": at(t0), "b": at(t1)})
+        for line in kept:  # the lines meeting the creases there meet them exactly
+            for end in ("a", "b"):
+                if math.dist(line[end], c) < tol:
+                    line[end] = list(c)
+        out = kept + [{"kind": "hip", "a": list(eaves[k]), "b": list(c)} for k in cone["corners"]]
+    return out
+
+
 def plan_slopes(st: dict) -> None:
     """The slopes of a roof on a plan read from its walls: worked out here on a convex plan (curved or not), from Lapin's
     roof otherwise."""
@@ -2822,9 +2946,19 @@ def plan_slopes(st: dict) -> None:
     if is_convex(outline):
         lines = envelope_lines(eaves, kinds)
     else:  # inside corners: Lapin's own roof over the outline (its curves' chords) gives the ridges, hips and valleys
-        preview = outline_preview(outline, st)
-        eaves = preview.get("eaves") or eaves
-        lines = roof_lines(outline, kinds, eaves, preview.get("lines") or [])
+        lines = None
+        coarse = _coarse_curves(outline, kinds, st.get("curves"), smooth)  # LAPIN-WORKAROUND L-21
+        if coarse:
+            rough, cones = coarse
+            fine = offset_outline(outline, [st["eaves_overhang"]] * len(outline))  # as Lapin's preview lays its eaves
+            raw = _cone_lines(outline_preview(rough, st).get("lines") or [], cones, fine, st["eaves_overhang"])
+            if raw is not None:
+                eaves = fine
+                lines = roof_lines(outline, kinds, eaves, raw)
+        if lines is None:
+            preview = outline_preview(outline, st)
+            eaves = preview.get("eaves") or eaves
+            lines = roof_lines(outline, kinds, eaves, preview.get("lines") or [])
     st["slopes"] = slopes_from_lines(outline, kinds, eaves, lines, smooth=smooth)
     named = {}
     for slope in st["slopes"]:

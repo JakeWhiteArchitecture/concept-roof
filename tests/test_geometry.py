@@ -1549,3 +1549,71 @@ class InsideCorners(unittest.TestCase):
     def test_a_convex_plan_needs_no_preview(self):
         curved_settings(APSE, walls=False)
         self.assertEqual(self.asked, [])
+
+
+# An L whose wing ends in a half round as wide as itself (walls running on into it along its tangent), and Lapin's
+# preview over the half square Concept Roof sends in its place (LAPIN-WORKAROUND L-21), as Lapin gave it.
+L_ROUND_END = [{"a": a, "b": b, "rise": rise} for a, b, rise in [
+    ((0, 6), (6, 6), 0), ((6, 6), (6, 0), 0), ((6, 0), (12, 0), -3.0), ((12, 0), (12, 12), 0), ((12, 12), (0, 12), 0),
+    ((0, 12), (0, 6), 0)]]
+L_ROUND_END_PREVIEW = {
+    "kinds": ["eave"] * 6,
+    "eaves": [[-0.3, 5.7], [5.7, 5.7], [5.7, -3.3], [12.3, -3.3], [12.3, 12.3], [-0.3, 12.3]],
+    "lines": [{"kind": "valley", "a": [5.7, 5.7], "b": [9, 9]}, {"kind": "ridge", "a": [9, 9], "b": [3, 9]},
+              {"kind": "hip", "a": [-0.3, 5.7], "b": [3, 9]}, {"kind": "hip", "a": [5.7, -3.3], "b": [9, 0]},
+              {"kind": "ridge", "a": [9, 0], "b": [9, 9]}, {"kind": "hip", "a": [12.3, -3.3], "b": [9, 0]},
+              {"kind": "hip", "a": [12.3, 12.3], "b": [9, 9]}, {"kind": "hip", "a": [-0.3, 12.3], "b": [3, 9]}]}
+L_ROUND_INSIDE = [{"a": a, "b": b, "rise": rise} for a, b, rise in [
+    ((0, 6), (3, 6), 0), ((3, 6), (6, 3), -quarter(3)), ((6, 3), (6, 0), 0), ((6, 0), (12, 0), 0), ((12, 0), (12, 12), 0),
+    ((12, 12), (0, 12), 0), ((0, 12), (0, 6), 0)]]
+
+
+class RoundEnds(unittest.TestCase):
+    """LAPIN-WORKAROUND L-21: Lapin's preview leaves out the ridge of a wing ending in a half round. Lapin is asked
+    about a half square there instead, and the lines inside the round end are swapped for its creases."""
+
+    def setUp(self):
+        self.asked = []
+        self.real = cr.outline_preview
+        self.answer = L_ROUND_END_PREVIEW
+
+        def fake(outline, st):
+            self.asked.append([[round(c, 6) for c in p] for p in outline])
+            return self.answer
+        cr.outline_preview = fake
+
+    def tearDown(self):
+        cr.outline_preview = self.real
+
+    def test_a_wing_ending_in_a_half_round_is_asked_about_as_a_half_square(self):
+        st = curved_settings(L_ROUND_END, walls=True)
+        self.assertEqual(len(self.asked), 1)
+        self.assertEqual(sorted(map(tuple, self.asked[0])),
+                         sorted([(0, 6), (6, 6), (6, -3), (12, -3), (12, 12), (0, 12)]))
+        ridges = [frozenset((tuple(x["a"]), tuple(x["b"]))) for x in st["lines"] if x["kind"] == "ridge"]
+        self.assertIn(frozenset(((9.0, 0.0), (9.0, 9.0))), ridges)          # the wing's ridge, to the round's centre
+        creases = [x for x in st["lines"] if x["kind"] == "crease"]
+        on_curve = sum(1 for c in st["curves"] if c) + 1                    # each chord's corner, both ends included
+        self.assertEqual(len(creases), on_curve)
+        for x in creases:                                                   # every crease from the eaves to the centre
+            self.assertIn([9.0, 0.0], (x["a"], x["b"]))
+        self.assertFalse(any(x["kind"] == "hip" and x["b"][1] < -1e-6 and x["a"][1] < -1e-6 for x in st["lines"]))
+        self.assertEqual(cr.check(st), [])
+        for i in range(len(st["layers"])):
+            self.assertEqual(cr.open_edges(cr.plan_layer_faces(st, i)), 0)
+        for key in cr.plate_keys(st):
+            self.assertEqual(cr.open_edges(cr.plan_plate_faces(st, int(key[1:]))), 0)
+
+    def test_lapins_lines_not_meeting_over_the_centre_send_the_curve_as_it_is(self):
+        outline, curves, smooth = cr.curved_outline(L_ROUND_END)
+        rough, cones = cr._coarse_curves(outline, ["eave"] * len(outline), curves, smooth)
+        fine = cr.offset_outline(outline, [0.3] * len(outline))
+        good = cr._cone_lines(L_ROUND_END_PREVIEW["lines"], cones, fine, 0.3)
+        self.assertIsNotNone(good)
+        bent = [dict(x) for x in L_ROUND_END_PREVIEW["lines"]]
+        bent[3] = {"kind": "hip", "a": [5.7, -3.3], "b": [8, -1]}           # a junction inside the round end
+        self.assertIsNone(cr._cone_lines(bent, cones, fine, 0.3))
+
+    def test_a_rounded_inside_corner_is_sent_as_it_is(self):
+        outline, curves, smooth = cr.curved_outline(L_ROUND_INSIDE)
+        self.assertIsNone(cr._coarse_curves(outline, ["eave"] * len(outline), curves, smooth))
