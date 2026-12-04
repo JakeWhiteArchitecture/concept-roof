@@ -1617,3 +1617,76 @@ class RoundEnds(unittest.TestCase):
     def test_a_rounded_inside_corner_is_sent_as_it_is(self):
         outline, curves, smooth = cr.curved_outline(L_ROUND_INSIDE)
         self.assertIsNone(cr._coarse_curves(outline, ["eave"] * len(outline), curves, smooth))
+
+
+ROUNDED_CORNERS = [{"a": (2, 0), "b": (8, 0), "rise": 0}, {"a": (8, 0), "b": (10, 2), "rise": quarter(2)},
+                   {"a": (10, 2), "b": (10, 4), "rise": 0}, {"a": (10, 4), "b": (8, 6), "rise": quarter(2)},
+                   {"a": (8, 6), "b": (2, 6), "rise": 0}, {"a": (2, 6), "b": (0, 4), "rise": quarter(2)},
+                   {"a": (0, 4), "b": (0, 2), "rise": 0}, {"a": (0, 2), "b": (2, 0), "rise": quarter(2)}]
+
+
+@unittest.skipIf(cr._m3d is None, "the finial is made with manifold3d")
+class Finials(unittest.TestCase):
+    """A terracotta finial on each cone's apex at the top of the roof, cut to the tiles and round the ridge."""
+
+    def finials(self, st):
+        return [p for p in cr.ridge_parts(st) if p["name"] == "Finial"]
+
+    def test_a_round_plan_has_one_finial_standing_on_its_cone(self):
+        st = curved_settings(CIRCLE, walls=False)
+        apexes = cr.cone_apexes(st)
+        self.assertEqual(len(apexes), 1)
+        self.assertEqual(apexes[0]["at"], (4.0, 4.0))
+        (fin,) = self.finials(st)
+        self.assertEqual(cr.open_edges(fin["faces"]), 0)
+        self.assertGreater(cr.signed_volume(fin["faces"]), 0.003)
+        tops = [cr._top_plane(cr.as_plan(st), slope)[0] for slope in apexes[0]["slopes"]]
+        for face in fin["faces"]:                                           # nowhere under the tiles' top
+            for p in face["outer"]:
+                self.assertGreater(p[2], min(z(p[:2]) for z in tops) - 1e-3)
+        zs = [p[2] for f in fin["faces"] for p in f["outer"]]
+        self.assertGreater(max(zs) - apexes[0]["z"], 0.45)                  # about half a metre tall
+
+    def test_a_finial_is_hollow_and_has_no_sliver_lapin_would_refuse(self):
+        for plan in (CIRCLE, APSE):
+            st = curved_settings(plan, walls=False)
+            (fin,) = self.finials(st)
+            for face in fin["faces"]:  # Lapin refuses a face of no area, and welds points to 0.1 mm: none comes near
+                a, b, c = face["outer"]
+                self.assertGreater(math.hypot(*cr._cross([b[k] - a[k] for k in range(3)], [c[k] - a[k] for k in range(3)])), 1e-10)
+                for p in face["outer"]:
+                    self.assertEqual(tuple(round(v, 4) for v in p), tuple(p))
+            self.assertEqual(cr.open_edges(fin["faces"]), 0)
+            (x0, y0), z0 = cr.cone_apexes(st)[0]["at"], cr.cone_apexes(st)[0]["z"]
+            solid = cr._manifold_of(fin["faces"])
+            inside = cr._m3d.Manifold.cube((0.02, 0.02, 0.02), True).translate((x0, y0, z0 + 0.09))  # under the collar
+            self.assertLess((solid ^ inside).volume(), 1e-9)
+            stem = cr._m3d.Manifold.cube((0.02, 0.02, 0.02), True).translate((x0, y0, max(p[2] for f in fin["faces"] for p in f["outer"]) - 0.30))
+            self.assertGreater((solid ^ stem).volume(), 7e-6)               # the stem is solid
+
+    def test_a_round_end_finial_sits_over_the_ridge_tiles_without_overlapping_them(self):
+        st = curved_settings(APSE, walls=False)
+        (fin,) = self.finials(st)
+        solid = cr._manifold_of(fin["faces"])
+        self.assertIsNotNone(solid)
+        lay = cr._ridge_layout(cr.as_plan(st))
+        x0, y0 = cr.cone_apexes(st)[0]["at"]
+        for run, f, h0 in zip(lay["runs"], lay["frames"], lay["centres"]):
+            if min(math.dist(run["a"], (x0, y0)), math.dist(run["b"], (x0, y0))) > 0.3:
+                continue
+            z, _ = cr._top_plane(cr.as_plan(st), run["slopes"][0])
+            f = dict(f, length=math.dist(f["pa"], (run["b"][0], run["b"][1], z(run["b"]))))
+            hc = cr._tile_centre(cr.as_plan(st), f["m"]) if h0 is None else h0
+            tiles = cr._run_envelope(f, hc, st["ridge"]["width"] / 2 - 0.002, (0.0, 0.0, 0.0))
+            self.assertLess((solid ^ tiles).volume(), 1e-7)                 # the ridge tiles run in under it
+            self.assertGreater((solid ^ cr._run_envelope(f, hc, st["ridge"]["width"] / 2 + 0.03, (0.0, 0.0, 0.0))).volume(), 1e-5)
+
+    def test_a_rounded_corner_whose_hip_runs_up_from_its_apex_has_none(self):
+        st = curved_settings(ROUNDED_CORNERS, walls=False)
+        self.assertEqual(cr.cone_apexes(st), [])
+        self.assertEqual(self.finials(st), [])
+
+    def test_finials_can_be_left_out(self):
+        st = curved_settings(CIRCLE, walls=False)
+        st["ridge"]["finial"] = False
+        self.assertEqual(self.finials(st), [])

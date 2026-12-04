@@ -75,7 +75,9 @@ DEFAULT_RIDGE = {  # half-round tiles along every ridge and hip, on the top laye
     "width": 0.250, "thickness": 0.015, "iron": False,  # a hip iron at the foot of each hip (off: left out at concept stage)
     "material": "Ridge tile",  # the tiles' (and their end caps') material
     "apex": "mitre", "tilt": 10.0,  # where hips meet a ridge (mortar bedded): "mitre" three ways, or "over": the ridge's
-}                                   # last tile tipped up "tilt" degrees over the hips' mitre (about 10 clears them)
+                                    # last tile tipped up "tilt" degrees over the hips' mitre (about 10 clears them)
+    "finial": True,  # a terracotta finial on each cone's apex at the top of the roof (finial_parts)
+}
 RIDGE_APEX = {"mitre": "Three-way mitre", "over": "Ridge over the hips"}
 RIDGE_BEDS = {"solid": "Solid", "edges": "Along the edges"}
 RIDGE_TILE = 0.600  # the length of the ridge's last tile, tipped up over the hips' mitre
@@ -4151,7 +4153,7 @@ def ridge_parts(st: dict, colors: dict | None = None) -> list[dict]:
             out += _cocked_parts(plan, f, c, part)
         if ridge.get("iron") and run["foot"] is not None:
             out += _hip_iron(run, pa, u, v, w, (cut0 if run["foot"] == 0 else cut1)["planes"], colors)
-    return out
+    return out + finial_parts(st, colors)
 
 
 def _scroll(t: float = 0.006, rise: float = 0.034, r0: float = 0.013, r1: float = 0.007, turn: float = 300.0,
@@ -4202,6 +4204,270 @@ def _hip_iron(run: dict, origin, u, v, w, planes: list, colors: dict) -> list[di
     faces = [{"outer": a}, {"outer": b[::-1]}] + [{"outer": [a[(i + 1) % k], a[i], b[i], b[(i + 1) % k]]} for i in range(k)]
     return [{"name": "Hip iron", "material": "Galvanised steel", "color": colors.get("Galvanised steel") or OWN_MATERIALS["Galvanised steel"]["color"],
              "faces": outward(faces)}]
+
+
+# ---------------------------------------------------------------------------
+# The finial on a cone's apex
+# ---------------------------------------------------------------------------
+#
+# Where a curved wall's cone comes to its point at the top of the roof (a round plan's apex, or a wing's round end with
+# its ridge running in), a terracotta finial sits on it: a bonnet over the apex with a bead round its foot, a collar, a
+# stem, four scrolls and a spire. It is turned about the apex's plumb line, then cut away under the tiles' top surface
+# (so it follows the roof whichever way it falls there) and round the ridge tiles running into it (so it sits over
+# their end, as a finial bedded on them does). Made with manifold3d; without it, no finial.
+
+try:
+    import manifold3d as _m3d
+    import numpy as _np
+except ImportError:  # pragma: no cover - the roof is built without finials
+    _m3d = None
+FINIAL_SEGMENTS = 48  # the flats round a turned finial
+
+
+def cone_apexes(st: dict) -> list[dict]:
+    """The points at the top of the roof where a cone's creases meet: {at (plan), z (the tiles' top there), slopes (those
+    meeting there)}. A cone whose apex has a hip running up from it (a rounded corner's) has none."""
+    plan = as_plan(st)
+    creases, lines = {}, {}
+    for slope in plan["slopes"]:
+        for loop in slope["loops"]:
+            for e in loop:
+                if e["kind"] != "line":
+                    continue
+                for p, q in ((e["a"], e["b"]), (e["b"], e["a"])):
+                    key = tuple(round(c, 6) for c in p)
+                    lines.setdefault(key, []).append((slope, q))
+                    if e.get("line") == "crease":
+                        creases[key] = creases.get(key, 0) + 1
+    out = []
+    for key, count in creases.items():
+        if count < 4:  # each crease is counted once from each of its two slopes: two creases at least
+            continue
+        meeting = lines[key]
+        z = max(_top_plane(plan, slope)[0](key) for slope, _ in meeting)
+        if any(_top_plane(plan, slope)[0](q) > _top_plane(plan, slope)[0](key) + 1e-6 for slope, q in meeting):
+            continue  # a line runs up from it: not the top
+        slopes = list({id(slope): slope for slope, _ in meeting}.values())
+        out.append({"at": key, "z": z, "slopes": slopes})
+    return out
+
+
+def _finial_profile(r_base: float, h_bonnet: float, depth: float, tan: float) -> list[tuple[float, float]]:
+    """A finial's outline to be turned, (out from its axis, up from the apex), anticlockwise: from its axis deep under
+    the roof out to its foot, up a rounded bead standing on the cone (tan: the roof's pitch) and the bonnet to a collar,
+    a stem tapering a little, and a block the scrolls and the spire stand on."""
+    foot = -r_base * tan  # the cone's surface under the bead
+    bead = 0.016
+    collar = h_bonnet
+    stem = collar + 0.028
+    cap = stem + 0.100
+    roll = [(r_base - bead + bead * math.cos(a), foot + bead + bead * math.sin(a))
+            for a in (math.radians(d) for d in (-30, 0, 30, 60, 90))]  # the bead's round, on the cone
+    return [(0.0, -depth), (r_base, -depth), (r_base, foot)] + roll[1:] + [
+        (0.050, collar), (0.062, collar + 0.004), (0.062, stem - 0.004), (0.052, stem),  # the collar
+        (0.040, stem), (0.034, cap),  # the stem
+        (0.052, cap), (0.052, cap + 0.050), (0.0, cap + 0.050)]
+
+
+def _fleur_scroll(rise: float = 0.100, width: float = 0.036):
+    """One of a finial's four scrolls, as a manifold3d solid on the +x side of the axis, its foot at z = 0 (on the
+    collar): a strap up the stem, bowed a little outwards, running into a volute at the top that leans on the stem
+    under the block (`rise` up), its turns wound close so it reads near solid, `width` thick across."""
+    ex, ey = 0.048, rise * 0.72  # the volute's eye, out from the axis and up from the collar
+    turn, r0, r1 = 500.0, 0.018, 0.004  # how far it winds (degrees) and its radius at the stem and at the eye
+    a0 = 150.0  # it starts on the stem, up and in from the eye
+    steps = 40
+    line, breadth = [], []
+    for i in range(steps + 1):
+        f = i / steps
+        a = math.radians(a0 - turn * f)  # over the top, outwards, down, back in and round again to the eye
+        r = r0 + (r1 - r0) * f
+        line.append((ex + r * math.cos(a), ey + r * math.sin(a)))
+        breadth.append(0.0115 + (0.006 - 0.0115) * f)  # nearly the turns' pitch: they all but touch
+    line.insert(0, (0.024, line[0][1]))  # into the stem, so it holds on across its whole width
+    breadth.insert(0, breadth[0])
+    discs = [_m3d.CrossSection.circle(w / 2, 16).translate(q) for q, w in zip(line, breadth)]
+    band = _m3d.CrossSection.circle(0.0045, 16).translate((ex, ey))  # the eye, solid
+    for d0, d1 in zip(discs, discs[1:]):
+        band = band + _m3d.CrossSection.batch_hull([d0, d1])
+    # the strap: its inside buried in the stem, its outside bowed out between the collar and the volute
+    top = ey - 0.011
+    outside = [(0.044 + 0.007 * math.sin(math.pi * k / 12), top * k / 12) for k in range(13)]
+    strap = [(0.024, -0.003), (0.046, -0.003)] + outside[1:] + [(0.038, top + 0.006), (0.024, top + 0.006)]
+    band = band + _m3d.CrossSection([strap])
+    # (out, up) on the section, extruded across: turned so up is up and the extrusion runs across the strap
+    return band.extrude(width).translate((0.0, 0.0, -width / 2)).rotate((90.0, 0.0, 0.0))
+
+
+def _finial_cavity(r_base: float, h_bonnet: float, depth: float, tan: float, wall: float = 0.015) -> list[tuple[float, float]]:
+    """The hollow inside a finial's bonnet, to be turned: from deep under the roof up inside the bonnet, `wall` in from
+    its outside, to just under the collar (the stem above is solid)."""
+    foot = -r_base * tan
+    lo, hi = (r_base - 0.016, foot + 0.032), (0.050, h_bonnet)  # the bonnet's straight run, as in _finial_profile
+    dx, dz = hi[0] - lo[0], hi[1] - lo[1]
+    n = (-dz / math.hypot(dx, dz) * wall, dx / math.hypot(dx, dz) * wall)  # in and down from its outside
+    a, b = (lo[0] + n[0], lo[1] + n[1]), (hi[0] + n[0], hi[1] + n[1])
+    return [(0.0, -depth - 0.1), (a[0], -depth - 0.1), a, b, (0.0, b[1])]
+
+
+def _mend_slivers(pts, tris: list[list[int]], least: float = 1e-10) -> list[list[int]]:
+    """A closed triangle mesh with no sliver (a triangle whose corners all but lie in a line, which Lapin takes as a
+    face of no area): each is flipped with its neighbour across its longest edge. Its middle corner lies on that edge,
+    so the two new triangles cover just what the two old ones did, and the mesh stays closed."""
+    tris = [list(t) for t in tris]
+
+    def size(t):
+        a, b, c = (pts[i] for i in t)
+        return math.hypot(*_cross([b[k] - a[k] for k in range(3)], [c[k] - a[k] for k in range(3)]))
+
+    for _ in range(4):
+        edges = {}
+        for ti, t in enumerate(tris):
+            for k in range(3):
+                edges[(t[k], t[(k + 1) % 3])] = ti
+        flipped = False
+        for ti, t in enumerate(tris):
+            if size(t) >= least:
+                continue
+            k = max(range(3), key=lambda k: math.dist(pts[t[k]], pts[t[(k + 1) % 3]]))
+            u, v, w = t[k], t[(k + 1) % 3], t[(k + 2) % 3]
+            ni = edges.get((v, u))
+            if ni is None or ni == ti:
+                continue
+            n = tris[ni]
+            x = next(i for i in n if i not in (u, v))
+            if (w, x) in edges or (x, w) in edges:
+                continue
+            new_t, new_n = [u, x, w], [x, v, w]
+            if size(new_t) < least or size(new_n) < least:
+                continue
+            tris[ti], tris[ni] = new_t, new_n
+            for e in ((u, v), (v, w), (w, u), (v, u), (u, x), (x, v)):
+                edges.pop(e, None)
+            for t2, i2 in ((new_t, ti), (new_n, ni)):
+                for j in range(3):
+                    edges[(t2[j], t2[(j + 1) % 3])] = i2
+            flipped = True
+        if not flipped:
+            break
+    return [t for t in tris if size(t) >= least * 1e-2]  # none left but any with no area at all (not closing any gap)
+
+
+def _manifold_of(faces: list[dict]):
+    """A closed solid's faces as a manifold3d solid, or None when they do not make one."""
+    pts, index, tris = [], {}, []
+    for face in faces:
+        poly = [tuple(p) for p in face["outer"]]
+        for t in (_triangles(poly) if len(poly) > 3 else [poly]):
+            ids = []
+            for p in t:
+                key = tuple(round(c, 7) for c in p)
+                if key not in index:
+                    index[key] = len(pts)
+                    pts.append(key)
+                ids.append(index[key])
+            if len(set(ids)) == 3:
+                tris.append(ids)
+    if not tris:
+        return None
+    try:
+        solid = _m3d.Manifold(_m3d.Mesh64(vert_properties=_np.array(pts, dtype=_np.float64),
+                                          tri_verts=_np.array(tris, dtype=_np.uint64)))
+    except Exception:  # noqa: BLE001
+        return None
+    return None if solid.status() != _m3d.Error.NoError or solid.is_empty() else solid
+
+
+def _run_envelope(f: dict, hc: float, r_out: float, origin):
+    """The space a ridge run's tiles take and all under them down into the roof: its tiles' outer half circle closed
+    straight down, along the whole run and a little past its ends, as a manifold3d solid about `origin`."""
+    pa, u, v, w = f["pa"], f["u"], f["v"], f["w"]
+    r = r_out + 0.002
+    section = [(r * math.cos(math.pi * i / 24), hc + r * math.sin(math.pi * i / 24)) for i in range(25)]
+    section += [(-r, -1.0), (r, -1.0)]  # anticlockwise across the run
+    n = len(section)
+    pts = []
+    for s_ in (-0.05, f["length"] + 0.05):
+        pts += [tuple(pa[c] + v[c] * x + w[c] * y + u[c] * s_ - origin[c] for c in range(3)) for x, y in section]
+    tris = [(0, k + 1, k) for k in range(1, n - 1)] + [(n, n + k, n + k + 1) for k in range(1, n - 1)]
+    for k in range(n):
+        j = (k + 1) % n
+        tris += [(k, j, n + j), (k, n + j, n + k)]
+    if _dot(_cross(v, w), u) < 0:  # a left-handed frame turns the faces inside out
+        tris = [(a, c, b) for a, b, c in tris]
+    return _m3d.Manifold(_m3d.Mesh64(vert_properties=_np.array(pts, dtype=_np.float64), tri_verts=_np.array(tris, dtype=_np.uint64)))
+
+
+def finial_parts(st: dict, colors: dict | None = None) -> list[dict]:
+    """A finial on each cone's apex at the top of the roof (cone_apexes), cut round the ridge tiles running into it: a
+    part each, in the ridge tiles' material."""
+    ridge = st.get("ridge") or {}
+    if _m3d is None or not ridge.get("on") or not ridge.get("finial", True) or not is_plan(st):
+        return []
+    colors = colors or {}
+    plan = as_plan(st)
+    plan.setdefault("ridge", ridge)
+    material = ridge.get("material") or RIDGE_MATERIAL
+    color = colors.get(material) or layer_color(st["layers"][-1], colors)
+    tan = math.tan(math.radians(st["pitch"]))
+    r_base = max(0.160, ridge.get("width", 0.25) / 2 + 0.050)
+    # the bonnet stands clear of a ridge tile's top where one runs in
+    h_tile = (_tile_centre(plan, tan) + ridge.get("width", 0.25) / 2) if ridge.get("width") else 0.0
+    h_bonnet = max(0.130, h_tile + 0.060)
+    depth = r_base * tan + h_tile + 0.300
+    apexes = cone_apexes(st)
+    if not apexes:
+        return []
+    r_out = ridge.get("width", 0.25) / 2
+    lay = _ridge_layout(plan)
+    runs = []
+    for run, f, h0 in zip(lay["runs"], lay["frames"], lay["centres"]):
+        z, _ = _top_plane(plan, run["slopes"][0])
+        f = dict(f, length=math.dist(f["pa"], (run["b"][0], run["b"][1], z(run["b"]))))
+        runs.append((run, f, _tile_centre(plan, f["m"]) if h0 is None else h0))
+    out = []
+    for apex in apexes:
+        (x0, y0), z0 = apex["at"], apex["z"]
+        prof = _finial_profile(r_base, h_bonnet, depth, tan)
+        body = _m3d.Manifold.revolve(_m3d.CrossSection([prof]), FINIAL_SEGMENTS)
+        cap = max(z for _, z in prof)
+        # four fleur scrolls standing on the collar, bowed up the stem into a volute under the block
+        scroll = _fleur_scroll(rise=0.100)
+        for k in range(4):
+            body = body + scroll.rotate((0.0, 0.0, 90.0 * k)).translate((0.0, 0.0, cap - 0.150))
+        spire = _m3d.Manifold.cylinder(0.230, 0.046, 0.008, 8).translate((0.0, 0.0, cap))
+        body = body + spire
+        # hollow, as a terracotta finial is: a wall round the bonnet, open underneath where it sits on the tiles
+        body = body - _m3d.Manifold.revolve(_m3d.CrossSection([_finial_cavity(r_base, h_bonnet, depth, tan)]), FINIAL_SEGMENTS)
+        # cut to the tiles' top: under every slope meeting at the apex (the roof falls away from it every way)
+        under = _m3d.Manifold.cylinder(depth + 1.0, r_base + 0.05, r_base + 0.05, FINIAL_SEGMENTS).translate((0.0, 0.0, -depth - 0.5))
+        for slope in apex["slopes"]:
+            _, n = _top_plane(plan, slope)
+            under = under.trim_by_plane((-n[0], -n[1], -n[2]), 0.0)  # keep n · p <= 0: under the slope's top
+        body = body - under
+        for run, f, hc in runs:  # round the ridge tiles running in
+            if min(math.dist(run["a"], (x0, y0)), math.dist(run["b"], (x0, y0))) < r_base + 0.1:
+                body = body - _run_envelope(f, hc, r_out, (x0, y0, z0))
+        body = body.simplify(5e-4)
+        if body.is_empty():
+            continue
+        mesh = body.to_mesh64()
+        # its points made one within a tenth of a millimetre where it will stand, as Lapin stores them, then mended
+        pts, index, tris = [], {}, []
+        ix = []
+        for q in mesh.vert_properties:
+            key = tuple(round(float(q[k]) + o, 4) for k, o in enumerate((x0, y0, z0)))
+            if key not in index:
+                index[key] = len(pts)
+                pts.append(key)
+            ix.append(index[key])
+        for t in mesh.tri_verts.tolist():
+            t = [ix[i] for i in t]
+            if len(set(t)) == 3:
+                tris.append(t)
+        faces = [{"outer": [pts[i] for i in t]} for t in _mend_slivers(pts, tris)]
+        out.append({"name": "Finial", "material": material, "color": color, "faces": faces})
+    return out
 
 
 def roof_parts(st: dict, colors: dict[str, str] | None = None) -> list[dict]:
@@ -5117,6 +5383,8 @@ class Wizard:
                     self.pick_ridge, width=14).pack(side="right")
         if ridge["on"]:
             self.check(line, "hip irons", ridge.get("iron", True), lambda v: self.set_ridge("iron", v)).pack(side="right", padx=8)
+            if any(st.get("curves") or []):  # a cone: a finial on its apex
+                self.check(line, "finials", ridge.get("finial", True), lambda v: self.set_ridge("finial", v)).pack(side="right", padx=8)
         if ridge["on"] and ridge.get("fixing", "dry") == "mortar":
             apex = self.row(self.form, "Where hips meet it")
             self.choice(apex, RIDGE_APEX[ridge.get("apex", "mitre")], list(RIDGE_APEX.values()),
@@ -5318,7 +5586,9 @@ class Wizard:
                                 + (f" ({RIDGE_BEDS[r.get('bed', 'solid')].lower()})" if r.get("fixing") == "mortar" else "")
                                 + (", ridge over the hips" + f" tipped {float(r.get('tilt', DEFAULT_RIDGE['tilt'])):g}°"
                                    if r.get("fixing") == "mortar" and r.get("apex") == "over" else ", mitred")
-                                + (", hip irons" if r.get("iron") else "") if r.get("on") else "none")(st.get("ridge") or {})),
+                                + (", hip irons" if r.get("iron") else "")
+                                + (", a finial on each cone" if r.get("finial", True) and any(st.get("curves") or []) else "")
+                                if r.get("on") else "none")(st.get("ridge") or {})),
             ("Soffit", "flat" if st["eaves"]["soffit"] == "flat" else "follows the slope"),
             ("Wall plate", (lambda p: f"{round((p['h1'] - p['h0']) * 1000, 1):g} × {st['plate']['depth'] * 1000:g} on {p['skin']}, notch {round(p['notch'] * 1000)}"
                             if p else "none")(plate_of(st, edge_key(st, "eave")))),

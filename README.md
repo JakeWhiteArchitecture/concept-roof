@@ -31,7 +31,7 @@ Stage 1 built **a gable roof on a rectangle**; stage 2 adds the wall plates and 
 | A wall plate under each structural eaves wall (as Lapin's Structural tick says), on a chosen skin and as wide as it unless set otherwise, stopped at the gable walls and mitred where two eaves meet | "Back to sketch", to reshape the outline (stage 3) |
 | The rafter notch: a third of the rafter zone, a depth or a seat length | A different pitch for a half hip's or a gablet's hip slope |
 | The walls cropped to the roof skin by skin, the plate's skin under the plate | Gutters |
-| Half-round ridge and hip tiles, dry ridge or mortar bedded (a solid bed, or along the edges), hip irons if wanted | Other ridge profiles (angled, segmental), dry-fix hip rolls and ridge vents |
+| Half-round ridge and hip tiles, dry ridge or mortar bedded (a solid bed, or along the edges), hip irons if wanted, a terracotta finial on a cone's apex | Other ridge profiles (angled, segmental), dry-fix hip rolls and ridge vents |
 | Reopen a Concept Roof to change it; it is rebuilt in place | |
 | A roof read from the walls alone, no sketch: hipped all round, a plan with inside corners too (a wing ending in a half round among them), a cone over a curved wall (its chords by Lapin's own rule, meeting on creases) | Ends other than hips on a curved plan's round end |
 | One wall plate along a curved wall, following its chords | |
@@ -110,6 +110,14 @@ tile, the tiles cut back around it. A galvanised hip iron at each foot can be sw
 made of flat strips; where a three-way mitre's crease crosses it, the crease takes a corner of the curve and the strips
 are spread evenly either side, none narrower than 10 mm, so Lapin (which keeps points to 0.1 mm) draws no stray fold
 along a hip.
+
+Where a cone's creases meet at the top of the roof (a round plan, or a wing ending in a half round), a terracotta
+**finial** stands on the apex: a hollow bonnet (15 mm walls, open underneath where it sits on the tiles) with a
+rolled bead at its foot, a collar, a solid stem with four fleur scrolls (each a strap bowed a little out from the stem,
+running up into a close-wound volute under the block), and a spire, about 650 mm tall over all. It is turned as one
+solid (with manifold3d), cut to the slopes under it and around the ridge tiles that run in under its bonnet, its points
+welded to 0.1 mm as Lapin keeps them with no sliver of a triangle left, and is a part of the ridge covering in the Ridge tile material. It can be switched off on the Ridge step. A rounded corner whose hip
+runs on up from its apex gets none.
 
 The ridge and hip tiles are in a material of their own, Ridge tile (made in the roof's colour, with no tiling hatch in
 elevation), and an element of their own (an IFC roof covering, ROOFING), with the batten or mortar (and any hip
