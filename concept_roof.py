@@ -280,6 +280,11 @@ def plate_runs(st: dict) -> list[list[int]]:
     (in order round the plan), so the plate under a curved wall is one member following it."""
     kinds, curves = st["kinds"], st.get("curves") or []
     walls = st.get("walls") or {}
+    # Asked for thousands of times in a build (every layer of every slope looks for its plate): kept, while the plan's
+    # edges, curves and walls are as they were (compared in full, so a change made in place is seen).
+    seen = _PLATE_RUNS.get(id(st))
+    if seen and seen[0] == kinds and seen[1] == curves and seen[2] == walls:
+        return [list(run) for run in seen[3]]
     n = len(kinds)
 
     def curve(k):  # the curve edge k lies on and the wall under it, or None for a straight edge
@@ -287,21 +292,27 @@ def plate_runs(st: dict) -> list[list[int]]:
         if not c or kinds[k] != "eave":
             return None
         return (round(c["centre"][0], 6), round(c["centre"][1], 6), round(c["radius"], 6), (walls.get(f"e{k}") or {}).get("id"))
-    eaves = [k for k in range(n) if kinds[k] == "eave"]
-    if not eaves:
-        return []
-    # start where a run begins: an eave whose edge before is on another curve (or none), else the whole loop is one curve
-    start = next((k for k in eaves if curve(k) is None or curve((k - 1) % n) != curve(k)), eaves[0])
+    on = [curve(k) for k in range(n)]
     runs: list[list[int]] = []
-    for step in range(n):
-        k = (start + step) % n
-        if kinds[k] != "eave":
-            continue
-        if runs and curve(k) is not None and runs[-1][-1] == (k - 1) % n and curve(runs[-1][-1]) == curve(k):
-            runs[-1].append(k)
-        else:
-            runs.append([k])
+    eaves = [k for k in range(n) if kinds[k] == "eave"]
+    if eaves:
+        # start where a run begins: an eave whose edge before is on another curve (or none), else the whole loop is one curve
+        start = next((k for k in eaves if on[k] is None or on[(k - 1) % n] != on[k]), eaves[0])
+        for step in range(n):
+            k = (start + step) % n
+            if kinds[k] != "eave":
+                continue
+            if runs and on[k] is not None and runs[-1][-1] == (k - 1) % n and on[runs[-1][-1]] == on[k]:
+                runs[-1].append(k)
+            else:
+                runs.append([k])
+    if len(_PLATE_RUNS) > 32:
+        _PLATE_RUNS.clear()
+    _PLATE_RUNS[id(st)] = (copy.deepcopy(kinds), copy.deepcopy(curves), copy.deepcopy(walls), [list(run) for run in runs])
     return runs
+
+
+_PLATE_RUNS: dict = {}  # plate_runs' answers: id(st) -> (kinds, curves, walls, runs)
 
 
 def edge_key(st: dict, kind: str) -> str | None:
@@ -4223,10 +4234,16 @@ def fit_walls(st: dict, roof_id: str) -> None:
     rise = plan_ridge_height(st) if is_plan(st) else frame_of(st)["span"] / 2 * math.tan(math.radians(st["pitch"]))
     ridge = st["base_z"] + rise
     top = ridge + sum(layer["thickness"] for layer in st["layers"]) / math.cos(math.radians(st["pitch"])) + 0.3
-    bases = {}  # read before any change: one look at the model, not one for each wall
+    nodes = {n["id"]: n for n in snap["nodes"]}
+    bases = {}  # read from the one snapshot: each lapin.model[...] after a change fetches the whole model again
     for wall in walls:
-        element = lapin.model[wall]
-        bases[wall] = storeys.get(element.storey, 0.0) + float(plain(element.attrs).get("baseOffset") or 0)
+        node = nodes.get(wall)
+        if node is None:  # not in the snapshot: asked for on its own
+            element = lapin.model[wall]
+            storey, offset = element.storey, plain(element.attrs).get("baseOffset")
+        else:
+            storey, offset = node.get("storeyId"), (node.get("props") or {}).get("baseOffset")
+        bases[wall] = storeys.get(storey, 0.0) + float(offset or 0)
     with lapin.batch("Fit the walls"):  # one change: Lapin works each wall out again once
         for wall in walls:
             lapin.architecture.clear_layer_extents(id=wall)
