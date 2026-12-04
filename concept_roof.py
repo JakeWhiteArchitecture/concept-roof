@@ -1851,7 +1851,7 @@ PREVIEW_ROUNDING = 1e-4  # Lapin's roof preview gives its points to a tenth of a
 
 
 def slopes_from_lines(outline: list, kinds: list[str], eaves: list, lines: list[dict], runs: dict | None = None,
-                      raised: dict | None = None) -> list[dict]:
+                      raised: dict | None = None, smooth: list | None = None) -> list[dict]:
     """Lapin's roof, as its preview gives it (the eaves' outline and the ridges, hips and valleys), cut into slopes.
 
     Each slope: the outline edge it rises from ("eave") and its boundary loops, anticlockwise, each edge an eave or a
@@ -1859,7 +1859,7 @@ def slopes_from_lines(outline: list, kinds: list[str], eaves: list, lines: list[
 
     runs: {k: [(point, kind), ...]}, outline edge k in stretches of their own kinds from each point on (a half hip's
     gable: verge, "raised", verge); raised: {k: z}, how high a raised eave on edge k is (a half hip's hip slope, which
-    rises from the top of its gable).
+    rises from the top of its gable). smooth: which corners of the outline are smooth (on curved walls: _mark_creases).
     """
     n = len(eaves)
     pts: list = []
@@ -1978,7 +1978,7 @@ def slopes_from_lines(outline: list, kinds: list[str], eaves: list, lines: list[
             merged.append({"eave": eave, "loops": loops})
     # LAPIN-WORKAROUND L-05, L-18: Lapin's preview misnames some lines; each is named from its slopes (_line_kinds). Keep
     # this even once Lapin is fixed: a roof whose slopes all rise from their own eaves at one pitch is named so exactly.
-    return _exact_junctions(outline, _line_kinds(outline, merged))
+    return _exact_junctions(outline, _mark_creases(outline, _line_kinds(outline, merged), smooth))
 
 
 def _on_outline(eaves: list, p, q) -> bool:
@@ -2114,6 +2114,198 @@ def _exact_junctions(outline: list, slopes: list[dict]) -> list[dict]:
     return slopes
 
 
+def _mark_creases(outline: list, slopes: list[dict], smooth: list | None) -> list[dict]:
+    """The lines between the slopes of a curve's chords, and where a curve runs on into a straight edge along its
+    tangent, named creases: the roof turns there by a few degrees, smoothly, so they take no hip tiles and no hip.
+    smooth[k]: whether the outline's corner k (where edge k starts) is such a corner."""
+    if not smooth or not any(smooth):
+        return slopes
+    n = len(outline)
+    sides: dict = {}
+    for slope in slopes:
+        if slope.get("raised") is not None:
+            continue
+        for loop in slope["loops"]:
+            for e in loop:
+                if e["kind"] == "line":
+                    sides.setdefault(frozenset((tuple(e["a"]), tuple(e["b"]))), []).append((slope, e))
+    for pair in sides.values():
+        if len(pair) != 2:
+            continue
+        (s1, e), (s2, _) = pair
+        i, j = s1["eave"], s2["eave"]
+        corner = j if (i + 1) % n == j else i if (j + 1) % n == i else None
+        if corner is not None and smooth[corner]:
+            for _, edge in pair:
+                edge["line"] = "crease"
+    return slopes
+
+
+# ---------------------------------------------------------------------------
+# 2b'. Curved walls: a roof on a plan with curves
+# ---------------------------------------------------------------------------
+#
+# A curved wall is an arc (Lapin keeps its rise off the chord: its centre and radius follow exactly). The roof lays it
+# in chords by Lapin's own rule (no chord more than a millimetre off the arc, none turning more than 15°), each chord
+# touching the arc rather than cutting inside it: every chord's slope then lies the same distance from the arc's centre,
+# so the slopes of a curve all meet at one point over the centre, exactly, as the facets of a cone. A straight wall
+# running on from the curve along its tangent is one more such slope. The lines between them are creases, not hips.
+
+CHORD_TOLERANCE, CHORD_MAX_STEP, CHORD_MIN_STEP = 0.001, math.pi / 12, math.pi / 360  # Lapin.Geometry.Chords
+
+
+def chord_count(radius: float, sweep: float) -> int:
+    """How many chords Lapin lays an arc of this radius and sweep (radians) in."""
+    step = CHORD_MAX_STEP if not radius > 2 * CHORD_TOLERANCE else \
+        min(max(2 * math.acos(1 - CHORD_TOLERANCE / radius), CHORD_MIN_STEP), CHORD_MAX_STEP)
+    return max(1, math.ceil(abs(sweep) / step - 1e-9))
+
+
+def arc_of(a, b, rise: float) -> dict:
+    """An arc from a to b rising `rise` off its chord at the middle, to the left of a → b when positive (Lapin's own
+    PathCurve): its centre, radius, the angle of a about the centre, its sweep and its sense (+1 anticlockwise)."""
+    c = math.dist(a, b)
+    r = (c * c / 4 + rise * rise) / (2 * abs(rise))
+    d = ((b[0] - a[0]) / c, (b[1] - a[1]) / c)
+    off = rise - math.copysign(r, rise)
+    centre = ((a[0] + b[0]) / 2 - d[1] * off, (a[1] + b[1]) / 2 + d[0] * off)
+    return {"centre": centre, "radius": r, "start": math.atan2(a[1] - centre[1], a[0] - centre[0]),
+            "sweep": 4 * math.atan(2 * abs(rise) / c), "sense": -1 if rise > 0 else 1}
+
+
+def curved_outline(segments: list[dict]) -> tuple[list, list, list]:
+    """A loop of wall lines ({a, b, rise}, in order round the plan) as the roof's outline, anticlockwise, each curve in
+    chords that touch it. Returns the corners, each edge's curve (None, or {centre, radius}) and whether each corner is
+    smooth (a curve's own, or where it runs on into a straight edge along its tangent)."""
+    area = sum(s["a"][0] * s["b"][1] - s["b"][0] * s["a"][1] for s in segments)
+    if area < 0:
+        segments = [{"a": s["b"], "b": s["a"], "rise": -(s.get("rise") or 0.0)} for s in reversed(segments)]
+    pts, curve, smooth = [], [], []
+    for s in segments:
+        rise = s.get("rise") or 0.0
+        pts.append(tuple(s["a"]))
+        smooth.append(False)
+        if abs(rise) < 1e-6:
+            curve.append(None)
+            continue
+        arc = arc_of(s["a"], s["b"], rise)
+        n = chord_count(arc["radius"], arc["sweep"])
+        delta = arc["sweep"] / n
+        far = arc["radius"] / math.cos(delta / 2)  # a corner between two chords that touch the arc
+        tag = {"centre": list(arc["centre"]), "radius": arc["radius"]}
+        curve.append(tag)
+        for k in range(1, n + 1):
+            ang = arc["start"] + arc["sense"] * (k - 0.5) * delta
+            pts.append((arc["centre"][0] + far * math.cos(ang), arc["centre"][1] + far * math.sin(ang)))
+            curve.append(tag)
+            smooth.append(True)
+    # A corner on the line through its neighbours goes: a curve's end running on into a straight wall along its tangent
+    # (that straight edge and the chord beyond it then meet at a smooth corner), or two curves meeting on one tangent.
+    k = 0
+    while k < len(pts) and len(pts) > 3:
+        p, q, r = pts[k - 1], pts[k], pts[(k + 1) % len(pts)]
+        cross = (q[0] - p[0]) * (r[1] - q[1]) - (q[1] - p[1]) * (r[0] - q[0])
+        dot = (q[0] - p[0]) * (r[0] - q[0]) + (q[1] - p[1]) * (r[1] - q[1])
+        if dot > 0 and abs(cross) < 1e-9 * max(math.dist(p, q) * math.dist(q, r), 1e-12) * 1e3:
+            before, after = curve[k - 1], curve[k]
+            if before is None and after is not None:  # straight, then a curve's first half chord
+                smooth[(k + 1) % len(pts)] = True
+            elif before is not None and after is None:  # a curve's last half chord, then straight
+                smooth[k - 1] = True
+                curve[k - 1] = None
+            del pts[k], curve[k], smooth[k]
+            k = max(k - 1, 0)
+            continue
+        k += 1
+    return [[float(x), float(y)] for x, y in pts], curve, smooth
+
+
+def offset_outline(outline: list, dists: list[float]) -> list:
+    """An anticlockwise outline with each edge moved out by its own distance, its corners where the moved edges meet."""
+    n = len(outline)
+    lines = []
+    for k in range(n):
+        a, b = outline[k], outline[(k + 1) % n]
+        size = math.dist(a, b)
+        d = ((b[0] - a[0]) / size, (b[1] - a[1]) / size)
+        lines.append(((a[0] + d[1] * dists[k], a[1] - d[0] * dists[k]), d))
+    pts = []
+    for k in range(n):
+        (p1, d1), (p2, d2) = lines[k - 1], lines[k]
+        den = d1[0] * d2[1] - d1[1] * d2[0]
+        if abs(den) < 1e-12:
+            pts.append([p2[0], p2[1]])
+            continue
+        t = ((p2[0] - p1[0]) * d2[1] - (p2[1] - p1[1]) * d2[0]) / den
+        pts.append([p1[0] + d1[0] * t, p1[1] + d1[1] * t])
+    return pts
+
+
+def _keep_side(poly: list, a: float, b: float, c: float) -> list:
+    """The part of a convex polygon where a·x + b·y + c >= 0."""
+    out = []
+    for i in range(len(poly)):
+        p, q = poly[i], poly[(i + 1) % len(poly)]
+        fp, fq = a * p[0] + b * p[1] + c, a * q[0] + b * q[1] + c
+        if fp >= 0:
+            out.append(p)
+        if (fp >= 0) != (fq >= 0):
+            t = fp / (fp - fq)
+            out.append((p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t))
+    return out
+
+
+def is_convex(poly: list) -> bool:
+    """Whether an anticlockwise outline turns left (or runs straight) at every corner."""
+    n = len(poly)
+    return all((poly[k][0] - poly[k - 1][0]) * (poly[(k + 1) % n][1] - poly[k][1])
+               - (poly[k][1] - poly[k - 1][1]) * (poly[(k + 1) % n][0] - poly[k][0]) >= -1e-9 for k in range(n))
+
+
+def envelope_lines(eaves: list, kinds: list[str]) -> list[dict]:
+    """The ridges and hips of a roof on a convex plan, every eave at one pitch: there the roof is the lowest of the eaves'
+    planes everywhere (a gable's edge has none), so each eave's slope is where its plane is the lowest, the part of the
+    plan nearer its eave than any other. Returns the lines between slopes, each once."""
+    n = len(eaves)
+    inward = []  # each edge's distance in from it, as a·x + b·y + c
+    for k in range(n):
+        a, b = eaves[k], eaves[(k + 1) % n]
+        size = math.dist(a, b)
+        m = (-(b[1] - a[1]) / size, (b[0] - a[0]) / size)
+        inward.append((m[0], m[1], -(m[0] * a[0] + m[1] * a[1])))
+    edges = [k for k in range(n) if kinds[k] == "eave"]
+    regions = []
+    for i in edges:
+        poly = [tuple(p) for p in eaves]
+        ai, bi, ci = inward[i]
+        for j in sorted(edges, key=lambda j: min(abs(j - i), n - abs(j - i))):  # the nearest edges cut most: first
+            if j != i:
+                aj, bj, cj = inward[j]
+                poly = _keep_side(poly, aj - ai, bj - bi, cj - ci)
+                if len(poly) < 3:
+                    break
+        if len(poly) >= 3 and abs(signed_area(poly)) > 1e-10:
+            regions.append(poly)
+
+    def on_eaves(p, q) -> bool:
+        for k in range(n):
+            a, b = eaves[k], eaves[(k + 1) % n]
+            size = math.dist(a, b)
+            if all(abs((r[0] - a[0]) * (b[1] - a[1]) - (r[1] - a[1]) * (b[0] - a[0])) / size < 1e-7 for r in (p, q)):
+                return True
+        return False
+    lines, seen = [], set()
+    for poly in regions:
+        for i in range(len(poly)):
+            p, q = poly[i], poly[(i + 1) % len(poly)]
+            key = frozenset((tuple(round(c, 6) for c in p), tuple(round(c, 6) for c in q)))
+            if math.dist(p, q) < 1e-7 or key in seen or on_eaves(p, q):
+                continue
+            seen.add(key)
+            lines.append({"kind": "hip", "a": [p[0], p[1]], "b": [q[0], q[1]]})
+    return lines
+
+
 def _pieces(loop: list) -> list[list]:
     """A boundary loop that passes a point twice (two parts of a slope touching at a point) as separate loops."""
     out, path = [], []
@@ -2229,7 +2421,7 @@ def apply_ends(st: dict) -> None:
         form = (chosen.get(key) or {}).get("form", end["form"])
         kinds[end["edge"]] = "eave" if form in ("hip", "gablet") else "gable"
     poly = topology_outline(st, kinds)
-    lines = [dict(line) for line in base["lines"] if line["kind"] in ("ridge", "hip", "valley")]
+    lines = [dict(line) for line in base["lines"] if line["kind"] in ("ridge", "hip", "valley", "crease")]
     drop, runs, raised, extra = set(), {}, {}, []
     tan = math.tan(math.radians(st["pitch"]))
     for key, end in found.items():
@@ -2271,7 +2463,7 @@ def apply_ends(st: dict) -> None:
     lines = [line for j, line in enumerate(lines) if j not in drop] + extra
     st["kinds"] = kinds
     st["lines"] = lines
-    st["slopes"] = slopes_from_lines(outline, kinds, poly, lines, runs, raised)
+    st["slopes"] = slopes_from_lines(outline, kinds, poly, lines, runs, raised, st.get("smooth"))
 
 
 def to_plan(st: dict) -> None:
@@ -2364,7 +2556,8 @@ def wall_skins(wall_id: str, snap: dict) -> dict | None:
             return None
         material = (usage or {}).get("name") if usage and usage["type"] == "IfcMaterial" else None
         skins = [{"name": material or "Wall", "from": across[0], "to": across[1], "core": True, "color": "#b8b8b8"}]
-    return {"id": wall_id, "start": attrs["start"], "end": attrs["end"], "skins": skins, "structural": wall_structural(wall_id)}
+    return {"id": wall_id, "start": attrs["start"], "end": attrs["end"], "arc": float(attrs.get("arc") or 0.0), "skins": skins,
+            "structural": wall_structural(wall_id)}
 
 
 def whole_wall(wall_id: str, attrs: dict) -> tuple[float, float] | None:
@@ -2424,17 +2617,25 @@ def wall_along(walls: list[dict], start, along, size: float, inward) -> dict | N
         (ax, ay), (bx, by) = wall["start"], wall["end"]
         wx, wy = bx - ax, by - ay
         wl = math.hypot(wx, wy)
-        if wl < 0.1 or abs((wx * along[1] - wy * along[0]) / wl) > 0.02:  # not parallel to the edge
+        if wl < 0.1:
             continue
-        h_line = (ax - start[0]) * inward[0] + (ay - start[1]) * inward[1]  # the wall's line, in from the edge
-        if abs(h_line) > 0.6:
-            continue
-        t0 = ((ax - start[0]) * along[0] + (ay - start[1]) * along[1])
-        t1 = ((bx - start[0]) * along[0] + (by - start[1]) * along[1])
-        overlap = min(max(t0, t1), size) - max(min(t0, t1), 0.0)
-        if overlap < 0.5 * size:
-            continue
-        left = (-wy / wl, wx / wl)  # the wall's skins are listed across it towards the left of its line
+        if abs(wall.get("arc") or 0.0) > 1e-6:
+            found = _curved_wall_along(wall, start, along, size, inward)
+            if found is None:
+                continue
+            h_line, left = found
+        else:
+            if abs((wx * along[1] - wy * along[0]) / wl) > 0.02:  # not parallel to the edge
+                continue
+            h_line = (ax - start[0]) * inward[0] + (ay - start[1]) * inward[1]  # the wall's line, in from the edge
+            if abs(h_line) > 0.6:
+                continue
+            t0 = ((ax - start[0]) * along[0] + (ay - start[1]) * along[1])
+            t1 = ((bx - start[0]) * along[0] + (by - start[1]) * along[1])
+            overlap = min(max(t0, t1), size) - max(min(t0, t1), 0.0)
+            if overlap < 0.5 * size:
+                continue
+            left = (-wy / wl, wx / wl)  # the wall's skins are listed across it towards the left of its line
         sign = left[0] * inward[0] + left[1] * inward[1]
         skins = []
         for skin in wall["skins"]:
@@ -2445,6 +2646,95 @@ def wall_along(walls: list[dict], start, along, size: float, inward) -> dict | N
         if best is None or abs(h_line) < best[0]:
             best = (abs(h_line), entry)
     return best[1] if best else None
+
+
+def _curved_wall_along(wall: dict, start, along, size: float, inward) -> tuple | None:
+    """A curved wall under one edge of the roof (a chord touching its arc, or near it): how far in from the edge its line
+    lies at the edge's middle, and the direction to its left there; None when the edge is not along this wall."""
+    arc = arc_of(wall["start"], wall["end"], wall["arc"])
+    c, r = arc["centre"], arc["radius"]
+    mid = (start[0] + along[0] * size / 2, start[1] + along[1] * size / 2)
+    reach = math.dist(mid, c)
+    if reach < 1e-9 or abs(reach - r) > 0.6 or abs(along[0] * (mid[0] - c[0]) + along[1] * (mid[1] - c[1])) > 0.02 * reach:
+        return None  # too far from the arc, or not along it (an edge along the arc runs square to its radius)
+    turned = arc["sense"] * (math.atan2(mid[1] - c[1], mid[0] - c[0]) - arc["start"])
+    turned -= 2 * math.pi * math.floor(turned / (2 * math.pi))
+    if turned > arc["sweep"] + 1e-6 and turned < 2 * math.pi - 1e-6:
+        return None  # beside the arc, not over it
+    s = (c[0] - start[0]) * inward[0] + (c[1] - start[1]) * inward[1]  # the centre, in from the edge
+    h_line = s - r if s > 0 else r + s
+    out = ((mid[0] - c[0]) / reach, (mid[1] - c[1]) / reach)
+    return h_line, (-arc["sense"] * out[0], -arc["sense"] * out[1])
+
+
+def plan_from_walls(wall_ids: list[str]) -> list[dict]:
+    """The walls' lines as one loop round the plan, in order: each {id, a, b, rise} (a curved wall's rise off its chord,
+    as Lapin keeps it: its centre and radius follow exactly). Walls that are not part of the loop are left out."""
+    segs = []
+    for w in wall_ids:
+        attrs = plain(lapin.model[w].attrs)
+        if "start" in attrs and "end" in attrs and math.dist(attrs["start"], attrs["end"]) > 1e-6:
+            segs.append({"id": w, "a": list(attrs["start"]), "b": list(attrs["end"]), "rise": float(attrs.get("arc") or 0.0)})
+    if len(segs) < 2:
+        raise ConceptRoofError("Select the walls round the building (at least two, one of them curved, or three).")
+    for first in range(len(segs)):  # from each wall in turn, until a loop closes
+        rest = segs[:first] + segs[first + 1:]
+        loop = [segs[first]]
+        while rest:
+            end = loop[-1]["b"]
+            j = next((i for i, s in enumerate(rest) if min(math.dist(s["a"], end), math.dist(s["b"], end)) < 0.005), None)
+            if j is None or math.dist(loop[0]["a"], end) < 0.005:
+                break
+            s = rest.pop(j)
+            if math.dist(s["a"], end) >= 0.005:
+                s = {"id": s["id"], "a": s["b"], "b": s["a"], "rise": -s["rise"]}
+            loop.append(s)
+        if len(loop) >= 2 and math.dist(loop[0]["a"], loop[-1]["b"]) < 0.005:
+            return loop
+    raise ConceptRoofError("The walls selected do not close round the building: select every wall of its outline.")
+
+
+def walls_settings(wall_ids: list[str], pitch: float = 35.0, eaves_overhang: float = 0.3, gable_overhang: float = 0.2,
+                   layers: list | None = None) -> dict:
+    """The settings of a new Concept Roof over the walls selected, read from the walls themselves (a curved wall's arc
+    from its own centre and radius), with no roof sketch."""
+    snap = snapshot()
+    loop = plan_from_walls(wall_ids)
+    outline, curves, smooth = curved_outline(loop)
+    storey_id = lapin.model[loop[0]["id"]].storey
+    storey = next(n for n in snap["nodes"] if n["id"] == storey_id)
+    props = storey.get("props") or {}
+    base_z = float(props.get("elevation") or 0) + float(props.get("height") or 0)
+    n = len(outline)
+    st = new_settings(outline, ["eave"] * n, base_z, storey_id, pitch=pitch, eaves_overhang=eaves_overhang,
+                      gable_overhang=gable_overhang, layers=layers)
+    if any(curves):
+        st["curves"], st["smooth"] = curves, smooth
+    plan_slopes(st)
+    find_walls(st, [s["id"] for s in loop], snap)
+    return st
+
+
+def plan_slopes(st: dict) -> None:
+    """The slopes of a roof on a plan read from its walls: worked out here on a convex plan (curved or not), from Lapin's
+    roof otherwise."""
+    outline, kinds, smooth = st["outline"], st["kinds"], st.get("smooth")
+    eaves = offset_outline(outline, [st["eaves_overhang"] if k == "eave" else st["gable_overhang"] for k in kinds])
+    if is_convex(outline):
+        lines = envelope_lines(eaves, kinds)
+    else:
+        raise ConceptRoofError("A plan with inside corners read from its walls is not done yet: draw a roof sketch.")
+    st["slopes"] = slopes_from_lines(outline, kinds, eaves, lines, smooth=smooth)
+    named = {}
+    for slope in st["slopes"]:
+        for loop in slope["loops"]:
+            for e in loop:
+                if e["kind"] == "line":
+                    named[frozenset((tuple(e["a"]), tuple(e["b"])))] = (e["a"], e["b"], e["line"])
+    st["lines"] = [{"kind": kind, "a": list(a), "b": list(b)} for a, b, kind in named.values()]
+    st["base"] = {"kinds": list(kinds), "lines": [dict(x) for x in st["lines"]]}
+    if not st["slopes"]:
+        raise ConceptRoofError("No slopes could be worked out for this plan.")
 
 
 def sketch_settings(sketch_id: str, wall_ids: list[str] | None = None) -> dict:
