@@ -13,11 +13,11 @@ each. Tracked in the Lapin issues register as L-15, L-16, L-17, L-19 and L-20.
 | 0002 | A roof's thin edges take no surface hatch: a flat of an IfcRoof narrower than 250 mm is an edge (`SurfaceHatches.EdgeFaces`), so the tiling is hatched on the slopes only. | L-16 |
 | 0003 | At LOD 100 a script's body of several parts (a roof's layers and tiles from `element.createBody`) is one mass: fused (`ISolidBooleans.Union`) and drawn in its bulkiest part's material, cut or seen; hairline gaps under 2 mm in its cut are not holes (`Generator.Hairline`). | L-17 |
 | 0004 | A Studio solid (a cutter) reads the shapes on its own view only, and lists the other solids' profiles only when some shape lies inside its own: a new cutter no longer rebuilds every wall cut before it (`ViewAnnotations`, `IModelView.AnnotationsOn`, `Sketches.HoleOutlines`). The skewed plan's roof went from about 280–330 s to 176 s, the cross-gabled from 51 s to 18 s. | L-19 |
-| 0005 | A closed body a script gives can cut elements (`studio.cutWithBody`): a void Studio body solid with a cut relation to each, as an extrusion made to cut. Solid Operations 0.5 cuts each wall under the roof with one body made with manifold3d. The matrix: all 84 cases pass, nearly all under 5 s (the skewed plan 1.3 s, from 176 s), and the six held up by Lapin's cut order (L-02) pass too. | L-20 |
+| 0005 | A closed body a script gives can cut elements (`studio.cutWithBody`): a void Studio body solid with a cut relation to each, as an extrusion made to cut. A body given as `{positions, indices}` that its indices close is kept exactly, not welded to the 0.1 mm grid (which pinched a curved wall's cutter open). Solid Operations 0.5 cuts each wall under the roof with one body made with manifold3d. The matrix: all 84 cases pass, 82 under 5 s (the skewed plan 0.9 s, from 176 s; the circle 8.3 s), and the six held up by Lapin's cut order (L-02) pass too. | L-20 |
 
 Made against Lapin `main` at 4a46f41. Each comes with tests (`SmoothFacetDrawingTests`, `RoofEdgeHatchTests`,
 `DetailLevelTests`); the full engine suite passed with them (6,407 tests, then 6,412 with the reference snapshot updated
-for patch 0002, then 6,414 with patch 0003, then 6,415 with patch 0004 and its test in `StudioEditorTests`, then 6,416 with patch 0005).
+for patch 0002, then 6,414 with patch 0003, then 6,415 with patch 0004 and its test in `StudioEditorTests`, then 6,417 with patch 0005 and its two tests).
 
 To apply them to a Lapin checkout:
 
