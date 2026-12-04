@@ -3323,7 +3323,8 @@ def _end(planes: list, union: bool = False, verge: bool = False) -> dict:
 
 
 def _run_cuts(st: dict, runs: list[dict], width: float) -> list[list[dict]]:
-    """Each run's two ends (_end), at a and at b. A ridge's free end is cut square at the verge and closed; a hip's foot
+    """Each run's two ends (_end), at a and at b. A ridge's free end is cut square at the verge and closed (left open
+    under a finial, at a cone's apex); a hip's foot
     is cut on the line of the eaves, each side to its own slope's; where two runs meet, a mitre; at a hipped end the
     hips are mitred on the ridge's line and stop where it ends; at an L's corner the ridges are mitred and the hip
     stops at their tiles' edges."""
@@ -3340,6 +3341,9 @@ def _run_cuts(st: dict, runs: list[dict], width: float) -> list[list[dict]]:
     def plane(n2, point):
         n = (n2[0], n2[1], 0.0)
         return n, n[0] * point[0] + n[1] * point[1]
+    ridge = st.get("ridge") or {}
+    under_finial = ({tuple(round(c, 4) for c in a["at"]) for a in cone_apexes(st)}
+                    if _m3d is not None and ridge.get("on") and ridge.get("finial", True) else set())
     cuts = [[None, None] for _ in runs]
     for key, ends in nodes.items():
         for r, end in ends:
@@ -3347,7 +3351,9 @@ def _run_cuts(st: dict, runs: list[dict], width: float) -> list[list[dict]]:
             point = run["a"] if end == 0 else run["b"]
             if len(ends) == 1:
                 eaves = _foot_planes(st, run, end) if run["foot"] == end else []
-                cuts[r][end] = _end(eaves) if eaves else _end([plane(t, point)], verge=run["kind"] == "ridge")
+                # a free ridge end is closed, but not under a finial's bonnet, where it runs in open
+                verge = run["kind"] == "ridge" and key not in under_finial
+                cuts[r][end] = _end(eaves) if eaves else _end([plane(t, point)], verge=verge)
             elif len(ends) == 2:
                 (o, oe), = [x for x in ends if x != (r, end)]
                 n = _unit((t[0] - toward(o, oe)[0], t[1] - toward(o, oe)[1]))

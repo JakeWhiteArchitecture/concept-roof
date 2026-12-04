@@ -1681,6 +1681,20 @@ class Finials(unittest.TestCase):
             self.assertLess((solid ^ tiles).volume(), 1e-7)                 # the ridge tiles run in under it
             self.assertGreater((solid ^ cr._run_envelope(f, hc, st["ridge"]["width"] / 2 + 0.03, (0.0, 0.0, 0.0))).volume(), 1e-5)
 
+    def test_the_ridge_runs_into_the_finial_open_ended(self):
+        st = curved_settings(APSE, walls=False)
+        apex = tuple(round(c, 4) for c in cr.cone_apexes(st)[0]["at"])
+
+        def apex_ends(st):
+            lay = cr._ridge_layout(cr.as_plan(st))
+            return [lay["cuts"][r][end] for r, run in enumerate(lay["runs"]) for end, p in ((0, run["a"]), (1, run["b"]))
+                    if tuple(round(c, 4) for c in p) == apex]
+        ends = apex_ends(st)
+        self.assertTrue(ends)
+        self.assertFalse(any(e["verge"] for e in ends))                     # no end cap hidden in the bonnet
+        st["ridge"]["finial"] = False
+        self.assertTrue(all(e["verge"] for e in apex_ends(st)))             # with no finial, closed as at a verge
+
     def test_a_rounded_corner_whose_hip_runs_up_from_its_apex_has_none(self):
         st = curved_settings(ROUNDED_CORNERS, walls=False)
         self.assertEqual(cr.cone_apexes(st), [])

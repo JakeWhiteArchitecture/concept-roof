@@ -116,7 +116,8 @@ Where a cone's creases meet at the top of the roof (a round plan, or a wing endi
 rolled bead at its foot, a collar, a solid stem with four fleur scrolls (each a strap bowed a little out from the stem,
 running up into a close-wound volute under the block), and a spire, about 650 mm tall over all. It is turned as one
 solid (with manifold3d), cut to the slopes under it and around the ridge tiles that run in under its bonnet, its points
-welded to 0.1 mm as Lapin keeps them with no sliver of a triangle left, and is a part of the ridge covering in the Ridge tile material. It can be switched off on the Ridge step. A rounded corner whose hip
+welded to 0.1 mm as Lapin keeps them with no sliver of a triangle left. A ridge running in under its bonnet is left
+open-ended there (no end cap or end fill, which the bonnet would hide). It is a part of the ridge covering in the Ridge tile material. It can be switched off on the Ridge step. A rounded corner whose hip
 runs on up from its apex gets none.
 
 The ridge and hip tiles are in a material of their own, Ridge tile (made in the roof's colour, with no tiling hatch in
