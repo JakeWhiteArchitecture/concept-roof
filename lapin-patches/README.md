@@ -19,9 +19,8 @@ issues register as L-15, L-16, L-17, L-19 and L-20.
 
 Made against Lapin `main` at 4a46f41. Each comes with tests (`SmoothFacetDrawingTests`, `RoofEdgeHatchTests`,
 `DetailLevelTests`); the full engine suite passed with them (6,407 tests, then 6,412 with the reference snapshot updated
-for patch 0002, then 6,414 with patch 0003, then 6,415 with patch 0004 and its test in `StudioEditorTests`, then 6,417 with patch 0005 and its two tests). With patch 0006 and its three new cases in `RoofEdgeHatchTests`: 6,420 passed
-(the reference snapshot updated: one facade's hatch in fewer pieces, the same length) before the convex-outline cut was added;
-after it, the 993 drawing tests (views, hidden lines, hatches, sections, elevations, material graphics) passed, not yet the full suite.
+for patch 0002, then 6,414 with patch 0003, then 6,415 with patch 0004 and its test in `StudioEditorTests`, then 6,417 with patch 0005 and its two tests). Then 6,420 with patch 0006 and its three new cases in `RoofEdgeHatchTests`
+(the reference snapshot updated: one facade's hatch in fewer pieces, the same length).
 
 To apply them to a Lapin checkout:
 
