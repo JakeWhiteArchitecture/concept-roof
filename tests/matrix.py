@@ -297,6 +297,10 @@ KNOWN = {
     "ridge-over-T-half": "L-02",  # its rebuild: the same with the ridge off
     **{f"shape-{s}": "L-02" for s in (  # the roof closes; a wall cut Lapin cannot make (not yet reduced)
         "octagon", "chamfered-gabled", "rounded-corners", "bow-front")},
+    # Lapin's roof over a wing ending in a half round as wide as it leaves out the wing's ridge from the round's centre
+    # (the round's chords and the wing's two walls closing at one point at once): not yet reported
+    "walls-L-round-end": "skeleton",
+    "walls-L-round-end-gable": "skeleton",
 }
 
 
