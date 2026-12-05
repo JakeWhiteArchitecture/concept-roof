@@ -55,6 +55,18 @@ mitre under every valley and hip.
 
 ![A T: two valleys, hipped ends](docs/t-plan.png)
 
+### Roofs read from walls
+
+With no sketch, select the walls round the building, straight or curved, and the roof is read from them, hipped all
+round (the wizard can then turn its straight ends into gables, half hips or gablets). Over a curved wall the roof is a
+cone: Lapin's own chords round the curve, the slopes over them meeting on creases at the curve's centre, and one wall
+plate runs along the whole curved wall following its chords. Plans with inside corners work too, a wing ending in a
+half round among them; where a cone's creases meet at the top of the roof, a terracotta finial stands on the apex.
+
+![A round plan read from its walls: a cone with a finial on its apex; the roof hidden on the right, the wall plate following the curved wall](docs/walls-round-plan.png)
+
+![An L whose wing ends in a half round, read from its walls: the ridge runs into the finial over the half round's centre; the roof hidden on the right](docs/walls-round-end-l.png)
+
 ### The ends: gable, hip, half hip or gablet
 
 Each end of the building (an edge with an eave either side, square to them, where a ridge stops) can be a **gable**,
@@ -119,6 +131,8 @@ solid (with manifold3d), cut to the slopes under it and around the ridge tiles t
 welded to 0.1 mm as Lapin keeps them with no sliver of a triangle left. A ridge running in under its bonnet is left
 open-ended there (no end cap or end fill, which the bonnet would hide). It is a part of the ridge covering in the Ridge tile material. It can be switched off on the Ridge step. A rounded corner whose hip
 runs on up from its apex gets none.
+
+![The finial on a wing's half round, the ridge running in under its bonnet; through it at 1:5, the bonnet hollow over the ridge tile's open end](docs/ridge-finial.png)
 
 The ridge and hip tiles are in a material of their own, Ridge tile (made in the roof's colour, with no tiling hatch in
 elevation), and an element of their own (an IFC roof covering, ROOFING), with the batten or mortar (and any hip
