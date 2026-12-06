@@ -2620,13 +2620,7 @@ def wall_skins(wall_id: str, snap: dict) -> dict | None:
     usage = nodes.get(usage_id)
     skins = []
     if usage and usage["type"] == "IfcMaterialLayerSetUsage":
-        layers = nodes[usage["props"]["forLayerSet"]]["props"]["layers"]
-        at = float(usage["props"].get("offsetFromReferenceLine") or 0.0)
-        for layer in layers:
-            name = nodes.get(layer["material"], {}).get("name") or str(layer["material"])
-            color = (nodes.get(layer["material"], {}).get("props") or {}).get("color") or "#b8b8b8"
-            skins.append({"name": name, "from": at, "to": at + layer["thickness"], "core": bool(layer.get("core")), "color": color})
-            at += layer["thickness"]
+        skins = layer_skins(usage["props"], nodes[usage["props"]["forLayerSet"]]["props"]["layers"], nodes)
     else:  # a wall with no layers (one material, or none: an imported wall): the whole of it, as one layer, from its shape
         across = whole_wall(wall_id, attrs)
         if not across:
@@ -2635,6 +2629,22 @@ def wall_skins(wall_id: str, snap: dict) -> dict | None:
         skins = [{"name": material or "Wall", "from": across[0], "to": across[1], "core": True, "color": "#b8b8b8"}]
     return {"id": wall_id, "start": attrs["start"], "end": attrs["end"], "arc": float(attrs.get("arc") or 0.0), "skins": skins,
             "structural": wall_structural(wall_id)}
+
+
+def layer_skins(usage: dict, layers: list[dict], nodes: dict) -> list[dict]:
+    """A layered wall's skins, first layer to last, each between two distances to the left of the wall's line. The
+    layers run from the reference line's offset towards the left (POSITIVE), or towards the right for a wall flipped
+    in Lapin (NEGATIVE: the same layers mirrored, its first layer then on its left face)."""
+    sense = -1.0 if usage.get("directionSense") == "NEGATIVE" else 1.0
+    at = float(usage.get("offsetFromReferenceLine") or 0.0)
+    skins = []
+    for layer in layers:
+        name = nodes.get(layer["material"], {}).get("name") or str(layer["material"])
+        color = (nodes.get(layer["material"], {}).get("props") or {}).get("color") or "#b8b8b8"
+        end = at + sense * layer["thickness"]
+        skins.append({"name": name, "from": min(at, end), "to": max(at, end), "core": bool(layer.get("core")), "color": color})
+        at = end
+    return skins
 
 
 def whole_wall(wall_id: str, attrs: dict) -> tuple[float, float] | None:
@@ -2720,6 +2730,8 @@ def wall_along(walls: list[dict], start, along, size: float, inward) -> dict | N
             skins.append({"name": skin["name"], "h0": round(min(h0, h1), 4), "h1": round(max(h0, h1), 4), "core": skin["core"], "color": skin["color"]})
         entry = {"id": wall["id"], "skins": skins, "line": round(h_line, 4),
                  "outer": min(s["h0"] for s in skins), "inner": max(s["h1"] for s in skins), "structural": wall.get("structural", True)}
+        if len(skins) > 1 and skins[0]["h0"] > skins[-1]["h0"]:
+            entry["mirrored"] = True  # its first layer (Lapin's exterior face) faces into the building
         if best is None or abs(h_line) < best[0]:
             best = (abs(h_line), entry)
     return best[1] if best else None
@@ -2787,6 +2799,7 @@ def walls_settings(wall_ids: list[str], pitch: float = 35.0, eaves_overhang: flo
                       gable_overhang=gable_overhang, layers=layers)
     if any(curves):
         st["curves"], st["smooth"] = curves, smooth
+    st["from_walls"] = True  # no roof was drawn: the wizard says so
     plan_slopes(st)
     find_walls(st, [s["id"] for s in loop], snap)
     return st
@@ -5247,9 +5260,12 @@ class Wizard:
 
     def step_roof(self) -> None:
         st = self.st
-        self.label(self.form, "Read from the roof you drew. " + ("Its ridges, hips and valleys come from Lapin's roof; each end of the "
+        self.label(self.form, ("Read from the walls you selected: hipped all round to start with, its ridges, hips and valleys "
+                               "following their plan; each end below can be made a gable, a hip, a half hip or a gablet."
+                               if st.get("from_walls") else
+                               "Read from the roof you drew. " + ("Its ridges, hips and valleys come from Lapin's roof; each end of the "
                    "building below can be a gable, a hip, a half hip or a gablet." if is_plan(st) else
-                   "Click an edge on the plan to switch it between pitched (an eave) and gable, or set its ends below.") +
+                   "Click an edge on the plan to switch it between pitched (an eave) and gable, or set its ends below.")) +
                    " After Apply, each edge's overhang can be moved on the plan: drag the dashed outline.",
                    quiet=True, wraplength=420, justify="left").pack(anchor="w", pady=(0, 10))
         self.entry(self.row(self.form, "Pitch (°)"), f"{st['pitch']:g}", lambda v: self.set(st, "pitch", v, 1.0)).pack(side="right")
@@ -5261,6 +5277,7 @@ class Wizard:
                    "An overhang is measured from the outer face of the wall under it, or from the drawn outline where there is no wall.",
                    quiet=True, wraplength=420, justify="left").pack(anchor="w", pady=(14, 0))
         self.button(self.form, "Use the walls selected in Lapin", self.use_selected_walls).pack(anchor="w", pady=(10, 0))
+        self.mirrored_block()
         ends = roof_ends(st)
         if ends:
             self.label(self.form, "Ends", caps=True).pack(anchor="w", pady=(14, 4))
@@ -5302,6 +5319,24 @@ class Wizard:
     def clear_overhangs(self) -> None:
         self.st.pop("overhangs", None)
         self.render()
+
+    def mirrored_block(self) -> None:
+        """Say which walls have their layers the wrong way round, with a button to flip them in Lapin."""
+        ids = mirrored_walls(self.st)
+        if not ids:
+            return
+        self.label(self.form, mirrored_note(ids), fg=self.theme["accent"], wraplength=420, justify="left").pack(anchor="w", pady=(10, 0))
+        self.button(self.form, f"Flip {'it' if len(ids) == 1 else 'them'} in Lapin", lambda: self.flip_mirrored(ids)).pack(anchor="w", pady=(6, 0))
+
+    def flip_mirrored(self, ids: list[str]) -> None:
+        try:
+            flip_walls(self.st, ids)
+        except Exception as e:  # noqa: BLE001 - Lapin refused: say so and leave the walls as they are
+            self.message.config(text=f"The walls could not be flipped: {e}", fg=self.theme["accent"])
+            return
+        self.render()
+        self.message.config(text=f"Flipped {len(ids)} wall{'' if len(ids) == 1 else 's'} in Lapin (undo there if need be).",
+                            fg=self.theme["quiet"])
 
     def use_selected_walls(self) -> None:
         """Take the walls selected in Lapin's window as the walls that carry the roof."""
@@ -5512,6 +5547,7 @@ class Wizard:
             self.label(self.row(self.form, "Width (mm)"), f"{plate_width(st, wall) * 1000:g}, as the {plate_skin(wall, plate.get('skin'))['name'].lower()}").pack(side="right")
         else:
             self.entry(self.row(self.form, "Width (mm)"), f"{plate['width'] * 1000:g}", lambda v: self.set(plate, "width", v)).pack(side="right")
+        self.mirrored_block()
         bare = [k for k in plate_keys(st) if (st.get("walls") or {}).get(k, {}).get("structural") is False]
         if bare:
             self.label(self.form, f"{len(bare)} of the walls under the eaves {'is' if len(bare) == 1 else 'are'} not structural in Lapin "
@@ -5604,7 +5640,9 @@ class Wizard:
             self.label(self.row(self.form, name), value).pack(side="right")
         for note in warnings(st):
             self.label(self.form, note, wraplength=420, justify="left", fg=self.theme["accent"]).pack(anchor="w", pady=(10, 0))
-        self.label(self.form, "Apply builds the roof as one undo step, attaches the walls and removes the roof you drew.",
+        self.mirrored_block()
+        self.label(self.form, "Apply builds the roof as one undo step and attaches the walls"
+                   + (", and removes the roof you drew." if st.get("sketch") else "."),
                    quiet=True, wraplength=420, justify="left").pack(anchor="w", pady=(14, 0))
         eaves, gable = self.canvas(height=232), self.canvas(height=232)
 
@@ -5646,6 +5684,26 @@ class Wizard:
         self.root.after(500, self.autopilot_next)
 
 
+def mirrored_walls(st: dict) -> list[str]:
+    """The walls under the roof whose first layer (Lapin's exterior face: the brick of a cavity wall) faces into the
+    building: drawn clockwise round it, or flipped. Their wall plate (on the core) and overhangs (from the outer face)
+    follow the layers as they are, so the roof comes out mirrored too."""
+    return sorted({w["id"] for w in (st.get("walls") or {}).values() if w.get("mirrored")})
+
+
+def mirrored_note(ids: list[str]) -> str:
+    one = len(ids) == 1
+    return (f"{len(ids)} wall{'' if one else 's'} under the roof {'has its' if one else 'have their'} first layer (Lapin's "
+            f"exterior face) inside the building, so {'its' if one else 'their'} layers are the wrong way round: the wall "
+            "plate goes on the core where it is, and the overhangs are measured from what is now the outer face.")
+
+
+def flip_walls(st: dict, ids: list[str]) -> None:
+    """Flip the walls in Lapin (their faces swap, their ends stay; one undo step there) and read them again."""
+    lapin.execute("architecture.flipWall", {"ids": ids})
+    find_walls_again(st)
+
+
 def find_walls_again(st: dict) -> None:
     """After the eaves and gables swap, sort the same walls again."""
     ids = sorted({w["id"] for w in (st.get("walls") or {}).values()})
@@ -5654,15 +5712,21 @@ def find_walls_again(st: dict) -> None:
 
 def fields_only(st: dict) -> bool:
     """Without tkinter: Lapin's own dialog, with no diagram. Returns False when the user cancels."""
+    mirrored = mirrored_walls(st)
+    flip = {"flip": lapin.ui.checkbox(True)} if mirrored else {}
     v = lapin.ui.ask("Concept Roof", {
         "pitch": lapin.ui.number(st["pitch"], unit="°", min=5, max=75),
         "eaves": lapin.ui.number(st["eaves_overhang"] * 1000, unit="mm", min=0),
         "gable": lapin.ui.number(st["gable_overhang"] * 1000, unit="mm", min=0),
         "tiles": lapin.ui.number(st["eaves"]["proj"][-1] * 1000, unit="mm"),
         "flat": lapin.ui.checkbox(st["eaves"]["soffit"] == "flat"),
-    }, text="This Python has no tkinter, so there is no diagram. Pitch, the two overhangs, how far the top layer runs past them, and a flat soffit.")
+        **flip,
+    }, text="This Python has no tkinter, so there is no diagram. Pitch, the two overhangs, how far the top layer runs past them, and a flat soffit."
+       + (" " + mirrored_note(mirrored) + " Tick flip to flip them first." if mirrored else ""))
     if v is None:
         return False
+    if mirrored and v.get("flip"):
+        flip_walls(st, mirrored)
     st["pitch"], st["eaves_overhang"], st["gable_overhang"] = v["pitch"], v["eaves"] / 1000, v["gable"] / 1000
     st["eaves"]["proj"][-1] = st["gable"]["proj"][-1] = v["tiles"] / 1000
     st["eaves"]["soffit"] = "flat" if v["flat"] else "slope"

@@ -196,7 +196,8 @@ Things to know:
   types dialog with **Import…**.
 - **Lapin lays a wall's first layer on the right of the direction it was drawn in.** Walls drawn anticlockwise round
   the building have the brick outside; drawn clockwise they have it inside, and the plate (on the core) and the
-  overhangs (from the outer face) follow. Select such walls and press **Flip** under their layers in Properties.
+  overhangs (from the outer face) follow. The wizard says when walls under the roof are the wrong way round and offers
+  to flip them (Lapin's **Flip**, under a wall's layers in Properties, does the same).
 - **Install Solid Operations first** into the Python Lapin uses:
   `pip install --user git+https://github.com/JakeWhiteArchitecture/solid-operations@main`.
 - **Lapin draws the cutters' outlines in 3D** while **Drafts in 3D** is on (View settings); turn it off to hide them.

@@ -1704,3 +1704,51 @@ class Finials(unittest.TestCase):
         st = curved_settings(CIRCLE, walls=False)
         st["ridge"]["finial"] = False
         self.assertEqual(self.finials(st), [])
+
+
+class MirroredWalls(unittest.TestCase):
+    """A wall's first layer is Lapin's exterior face: inside the building, its layers are the wrong way round."""
+
+    NODES = {m: {"name": m, "props": {"color": "#000000"}} for m in ("Brick", "Cavity insulation", "Blockwork", "Plaster")}
+    LAYERS = [{"material": "Brick", "thickness": 0.103}, {"material": "Cavity insulation", "thickness": 0.100},
+              {"material": "Blockwork", "thickness": 0.100, "core": True}, {"material": "Plaster", "thickness": 0.015}]
+
+    def spans(self, usage):
+        return [(s["name"], round(s["from"], 3), round(s["to"], 3)) for s in cr.layer_skins(usage, self.LAYERS, self.NODES)]
+
+    def test_layers_run_left_from_the_offset(self):
+        self.assertEqual(self.spans({"directionSense": "POSITIVE", "offsetFromReferenceLine": -0.253}),
+                         [("Brick", -0.253, -0.15), ("Cavity insulation", -0.15, -0.05), ("Blockwork", -0.05, 0.05), ("Plaster", 0.05, 0.065)])
+
+    def test_a_flipped_wall_lays_them_to_the_right(self):
+        # as Lapin keeps a wall after Flip: the same layers mirrored across its line, the brick now on its left face
+        self.assertEqual(self.spans({"directionSense": "NEGATIVE", "offsetFromReferenceLine": 0.253}),
+                         [("Brick", 0.15, 0.253), ("Cavity insulation", 0.05, 0.15), ("Blockwork", -0.05, 0.05), ("Plaster", -0.065, -0.05)])
+
+    def wall(self, a, b, usage):
+        return {"id": "w", "start": a, "end": b, "arc": 0.0, "structural": True, "skins": cr.layer_skins(usage, self.LAYERS, self.NODES)}
+
+    def test_drawn_anticlockwise_the_brick_is_outside(self):
+        # the edge along y = 0 of an anticlockwise plan, the inside up (+y); the wall drawn the same way
+        entry = cr.wall_along([self.wall((0, 0), (8, 0), {"offsetFromReferenceLine": -0.253})], (0, 0), (1, 0), 8.0, (0, 1))
+        self.assertEqual(min(entry["skins"], key=lambda s: s["h0"])["name"], "Brick")
+        self.assertNotIn("mirrored", entry)
+
+    def test_drawn_clockwise_it_is_mirrored(self):
+        entry = cr.wall_along([self.wall((8, 0), (0, 0), {"offsetFromReferenceLine": -0.253})], (0, 0), (1, 0), 8.0, (0, 1))
+        self.assertEqual(min(entry["skins"], key=lambda s: s["h0"])["name"], "Plaster")
+        self.assertTrue(entry["mirrored"])
+        st = settings(walls={"eave_a": entry})
+        self.assertEqual(cr.mirrored_walls(st), ["w"])
+
+    def test_clockwise_and_flipped_is_right_again(self):
+        entry = cr.wall_along([self.wall((8, 0), (0, 0), {"directionSense": "NEGATIVE", "offsetFromReferenceLine": 0.253})],
+                              (0, 0), (1, 0), 8.0, (0, 1))
+        self.assertEqual(min(entry["skins"], key=lambda s: s["h0"])["name"], "Brick")
+        self.assertNotIn("mirrored", entry)
+        self.assertEqual([(s["name"], s["h0"], s["h1"]) for s in entry["skins"]][2], ("Blockwork", -0.05, 0.05))
+
+    def test_a_wall_of_one_layer_is_never_mirrored(self):
+        one = {"id": "w", "start": (8, 0), "end": (0, 0), "arc": 0.0,
+               "skins": [{"name": "Wall", "from": -0.1, "to": 0.2, "core": True, "color": "#b8b8b8"}]}
+        self.assertNotIn("mirrored", cr.wall_along([one], (0, 0), (1, 0), 8.0, (0, 1)))
