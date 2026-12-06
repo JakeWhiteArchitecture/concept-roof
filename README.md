@@ -191,6 +191,12 @@ Things to know:
   goes only on walls Lapin takes as structural: its own **Structural** tick, else its type's, else Lapin's rule (a wall
   is structural unless it is a partition). The plate is as wide as the layer it sits on, unless **Match the width of
   the layer it sits on** is unticked on the Wall plate step.
+- **The wall type the tests use** is in [`types/cavity-wall-318.json`](types/cavity-wall-318.json): brick 103, cavity
+  insulation 100, blockwork 100 (the core) and plaster 15, outside to inside, with its materials. Import it in the wall
+  types dialog with **Import…**.
+- **Lapin lays a wall's first layer on the right of the direction it was drawn in.** Walls drawn anticlockwise round
+  the building have the brick outside; drawn clockwise they have it inside, and the plate (on the core) and the
+  overhangs (from the outer face) follow. Select such walls and press **Flip** under their layers in Properties.
 - **Install Solid Operations first** into the Python Lapin uses:
   `pip install --user git+https://github.com/JakeWhiteArchitecture/solid-operations@main`.
 - **Lapin draws the cutters' outlines in 3D** while **Drafts in 3D** is on (View settings); turn it off to hide them.

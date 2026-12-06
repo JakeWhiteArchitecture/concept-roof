@@ -1,0 +1,64 @@
+{
+  "format": "lapin-types",
+  "version": 2,
+  "lapin": {
+    "envelope": 1,
+    "app": "0.1.9000",
+    "source": "Project"
+  },
+  "types": [
+    {
+      "kind": "wall",
+      "name": "Cavity wall 318",
+      "layers": [
+        {
+          "material": "Brick",
+          "thickness": 0.103,
+          "color": "#b5654a"
+        },
+        {
+          "material": "Cavity insulation",
+          "thickness": 0.1,
+          "color": "#e9d98a"
+        },
+        {
+          "material": "Blockwork",
+          "thickness": 0.1,
+          "core": true,
+          "color": "#9a9a9a"
+        },
+        {
+          "material": "Plaster",
+          "thickness": 0.015,
+          "color": "#e8e2d6"
+        }
+      ]
+    }
+  ],
+  "materials": [
+    {
+      "name": "Brick",
+      "attrs": {
+        "color": "#b5654a"
+      }
+    },
+    {
+      "name": "Cavity insulation",
+      "attrs": {
+        "color": "#e9d98a"
+      }
+    },
+    {
+      "name": "Blockwork",
+      "attrs": {
+        "color": "#9a9a9a"
+      }
+    },
+    {
+      "name": "Plaster",
+      "attrs": {
+        "color": "#e8e2d6"
+      }
+    }
+  ]
+}
