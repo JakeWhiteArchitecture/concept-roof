@@ -4931,6 +4931,18 @@ def draw_plan(canvas, st: dict, theme: dict) -> list[tuple[int, tuple[float, flo
         if form in ("half", "gablet"):
             canvas.create_text(px - ix * 16, py + iy * 16, text="½H" if form == "half" else "Gt", fill=theme["accent"], font=("TkDefaultFont", 9, "bold"))
         edges.append((k, fit.xy(*a), fit.xy(*b)))
+    try:
+        ends = sorted(roof_ends(st).values(), key=lambda e: e["edge"])
+    except (ConceptRoofError, ValueError, KeyError, ZeroDivisionError):
+        ends = []
+    for number, end in enumerate(ends, 1):  # End 1, End 2, … as the Roof step lists them, just outside their edge
+        k = end["edge"]
+        a, b = outline[k], outline[(k + 1) % n]
+        _, _, (ix, iy) = edge_frame(st, k)
+        px, py = fit.xy((a[0] + b[0]) / 2, (a[1] + b[1]) / 2)
+        cx, cy = px - ix * 24, py + iy * 24
+        canvas.create_oval(cx - 10, cy - 10, cx + 10, cy + 10, fill=theme["panel"], outline=theme["accent"], width=2)
+        canvas.create_text(cx, cy, text=str(number), fill=theme["ink"], font=("TkDefaultFont", 9, "bold"))
     return edges
 
 
@@ -5199,11 +5211,15 @@ class Wizard:
         foot.pack(side="bottom", fill="x", pady=(10, 0))
         self.message = self.label(foot, "", quiet=True)
         self.message.pack(side="left")
-        self.apply_button = self.button(foot, "Apply", self.apply, primary=True)
-        self.apply_button.pack(side="right")
-        self.button(foot, "Next", lambda: self.go(self.step + 1), state="normal" if self.step < len(STEPS) - 1 else "disabled").pack(side="right", padx=6)
-        self.button(foot, "Back", lambda: self.go(self.step - 1), state="normal" if self.step > 0 else "disabled").pack(side="right")
-        self.button(foot, "Cancel", self.cancel).pack(side="right", padx=6)
+        last = self.step == len(STEPS) - 1
+        self.apply_button = None
+        if last:  # Apply only once the roof has been reviewed; until then Next leads on
+            self.apply_button = self.button(foot, "Apply", self.apply, primary=True)
+            self.apply_button.pack(side="right")
+        else:
+            self.button(foot, "Next", lambda: self.go(self.step + 1), primary=True).pack(side="right")
+        self.button(foot, "Back", lambda: self.go(self.step - 1), state="normal" if self.step > 0 else "disabled").pack(side="right", padx=6)
+        self.button(foot, "Cancel", self.cancel).pack(side="right")
 
         body = tk.Frame(main, bg=t["panel"], highlightthickness=1, highlightbackground=t["rule"])
         body.pack(fill="both", expand=True)
@@ -5235,7 +5251,8 @@ class Wizard:
         """Redraw the step's diagram and say what is wrong, after any change."""
         problems = check(self.st)
         self.message.config(text=problems[0] if problems else "", fg=self.theme["accent"] if problems else self.theme["quiet"])
-        self.apply_button.config(state="disabled" if problems else "normal")
+        if self.apply_button is not None:
+            self.apply_button.config(state="disabled" if problems else "normal")
         try:
             self.redraw()
             if self.after_refresh:
