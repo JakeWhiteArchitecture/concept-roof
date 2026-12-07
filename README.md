@@ -14,6 +14,10 @@ The full specification: <https://claude.ai/artifact/Sr4vUudJJNXCdTkWQhiPiB>
 1:20 section into the eaves: the overhang and soffit, the ventilated void, the insulation, the wall plate and the
 internal lining mitred into the plaster.* [Download the video (MP4, 44 s)](docs/demo-l-house.mp4)
 
+**Twelve roofs, one after another** [(MP4, 3 min 25 s)](docs/shapes.mp4): a gable, hips, a half hip and a gablet, walls
+at 70°, an L and a staggered L, a cross, an octagon, a round end, a round plan, a rounded inside corner and a T with
+a short leg, then a 1:20 section into the eaves.
+
 ## Status: stage 2 of 3
 
 Stage 1 built **a gable roof on a rectangle**; stage 2 adds the wall plates and fits the walls to the roof, and
@@ -295,3 +299,7 @@ Lessons that shaped the code:
 ```bash
 python probes/run_probes.py
 ```
+
+## Licence
+
+MIT, © 2026 Jake White Architecture: see [LICENSE](LICENSE).
