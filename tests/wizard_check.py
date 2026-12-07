@@ -25,8 +25,14 @@ import concept_roof as cr  # noqa: E402
 import lapin_check  # noqa: E402
 
 PILOT = '''
+def _wizard_shot(path, command=%(shot)r):  # the test's screenshot, so the tool itself starts no other program
+    if command:
+        import subprocess
+        subprocess.run(command + [path], check=False)
+
+
 CONCEPT_ROOF_AUTOPILOT = {
-    "dir": %(dir)r, "shot": %(shot)r, "apply": True,
+    "dir": %(dir)r, "shot": _wizard_shot, "apply": True,
     "script": [%(ends)s
         ("go", 1),
         ("set", lambda st: (add_layer(st), st["layers"][-1].update(name="Battens and felt", material="Softwood battens", thickness=0.03),
