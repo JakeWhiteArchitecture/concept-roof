@@ -295,3 +295,7 @@ Lessons that shaped the code:
 ```bash
 python probes/run_probes.py
 ```
+
+## Licence
+
+MIT, © 2026 Jake White Architecture: see [LICENSE](LICENSE).
