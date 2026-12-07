@@ -69,6 +69,21 @@ def top_at(wall: str, x: float, y: float) -> float:
     return best
 
 
+def poking_through(walls: list[str]) -> list[tuple]:
+    """Corners of the walls standing above the roof's top surface (a sliver a cut left, seen as a line through the roof)."""
+    nodes = cr.snapshot()["nodes"]
+    over = cr.so.triangles_of([n["id"] for n in nodes if n["type"] in ("IfcRoof", "IfcMember")])
+    flats = [f for f in (cr.so._flat(t) for t in over) if f]
+    out = []
+    for wall in walls:
+        for t in cr.so.triangles_of([wall]):
+            for x, y, z in t:
+                zs = [f[1][0] + f[1][1] * x + f[1][2] * y for f in flats if cr.so._inside(f[0], f[2], x, y)]
+                if zs and z > max(zs) + 0.002:
+                    out.append((wall, round(x, 3), round(y, 3), round(z, 3)))
+    return out
+
+
 def volume(element: str) -> float:
     sets = cr.plain(lapin.quantities(element))
     return next(q["value"] for s in sets for q in s["quantities"] if q["name"] == "NetVolume")
@@ -76,7 +91,7 @@ def volume(element: str) -> float:
 
 def wall_tops(walls: list[str]) -> list[float]:
     """Each wall's highest point: at its inner face for an eaves wall, at the ridge for a gable wall."""
-    return [round(cr.plain(lapin.measure(f"element.{w}.bbox"))[1][2], 3) for w in walls]
+    return [round(cr.so.box_of(w)[1][2], 3) for w in walls]
 
 
 def skin_top(wall: str, y: float) -> float:
@@ -85,7 +100,7 @@ def skin_top(wall: str, y: float) -> float:
 
 
 def bbox(element: str) -> list[list[float]]:
-    return cr.plain(lapin.measure(f"element.{element}.bbox"))
+    return cr.so.box_of(element)
 
 
 def main() -> int:
@@ -111,6 +126,11 @@ def main() -> int:
     plate = cr.plate_of(st, "eave_a")
     plates = st["made"]
     assert sorted(plates) == ["eave_a", "eave_b"] and all(nodes[i]["type"] == "IfcMember" for i in plates.values()), plates
+    ridge = st.get("ridge_made")
+    assert ridge and nodes[ridge]["type"] == "IfcCovering", "the ridge tiles should be a roof covering of their own"
+    want = sum(cr.signed_volume(p["faces"]) for p in cr.ridge_parts(st))
+    print(f"ridge tiles: volume {volume(ridge):.4f} m³, expected {want:.4f} m³")
+    assert abs(volume(ridge) - want) < 0.01 * want, "Lapin should take the ridge tiles as closed solids"
     box = bbox(plates["eave_a"])
     print(f"wall plate: on {plate['skin']}, notch {plate['notch'] * 1000:.0f} mm, seat {plate['seat'] * 1000:.0f} mm, box {box}")
     assert abs(box[0][0] - 0.065) < 1e-3 and abs(box[1][0] - (W - 0.065)) < 1e-3, "the plate should stop at the gable walls' inner faces"
@@ -119,13 +139,17 @@ def main() -> int:
     tan = math.tan(math.radians(35))
     tops = wall_tops(ctx["walls"])
     print("walls rise to", tops)
-    assert tops[0] == tops[2] and abs(tops[0] - (3.0 + 0.065 * tan)) < 0.002, tops     # the eaves walls meet the roof at their inner face (at the corners)
     (h_face, z_face), (h_back, z_back) = cr.eave_end(st, 0, st["walls"]["eave_a"])
+    # the eaves walls' blockwork rises to the top of the lining, where it stops over the back of their plaster
+    lining_top = cr.eave_end(st, 1, st["walls"]["eave_a"])[1][1]
+    assert tops[0] == tops[2] and abs(tops[0] - (3.0 + lining_top)) < 0.002, (tops, 3.0 + lining_top)
     for y in (0.052, 0.0575, 0.063):  # mid-wall, the plaster stops on the mitre of the internal finish
         mitre = 3.0 + z_face + (z_back - z_face) * (h_face - y) / (h_face - h_back)
         assert abs(top_at(ctx["walls"][0], W / 2, y) - mitre) < 0.001, (y, top_at(ctx["walls"][0], W / 2, y), mitre)
     print(f"the plaster meets the internal finish in a mitre, from {3.0 + z_face:.4f} at the wall's face to {3.0 + z_back:.4f} at its back")
     assert tops[1] == tops[3] and abs(tops[1] - (3.0 + D / 2 * tan)) < 0.002, tops      # the gable walls reach the ridge
+    assert not poking_through(ctx["walls"]), poking_through(ctx["walls"])[:4]
+    print("nothing of the walls pokes through the roof")
     brick = skin_top(ctx["walls"][0], -0.253)
     print(f"the eaves wall's brick is cut along the slope: its outer face tops out at {brick:.4f} (the roof's underside there: {3.0 - 0.253 * tan:.4f})")
     assert abs(brick - (3.0 - 0.253 * tan)) < 0.002
@@ -139,7 +163,8 @@ def main() -> int:
     rise = D / 2 * (math.tan(math.radians(45)) - math.tan(math.radians(35)))
     print(f"rebuilt at 45°: walls now rise to {after}; the gable walls went up {after[1] - tops[1]:.3f} m (expected {rise:.3f})")
     assert abs((after[1] - tops[1]) - rise) < 0.01
-    assert abs(after[0] - (3.0 + 0.065)) < 0.002, after
+    lining_top = cr.eave_end(again, 1, again["walls"]["eave_a"])[1][1]
+    assert abs(after[0] - (3.0 + lining_top)) < 0.002, (after, 3.0 + lining_top)
     assert len({c["owner"] for c in cr.so.cutters()}) == 1, cr.so.cutters()   # the cuts were made again, not added to
     stored = cr.stored_settings(cr.plain(lapin.model[roof].attrs))
     assert stored["pitch"] == 45.0 and "sketch" not in stored and stored["made"] == plates

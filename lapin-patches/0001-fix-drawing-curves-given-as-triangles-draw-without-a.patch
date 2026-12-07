@@ -1,0 +1,129 @@
+From e5a87b1f95c27f15ca8f4b4e45081555d0d99b0d Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 2 Dec 2026 14:32:54 +0000
+Subject: [PATCH 1/2] fix(drawing): curves given as triangles draw without a
+ line per flat
+
+Chord seams (HiddenLines.ChordSeams) are found per flat: the faces of one
+plane that meet edge to edge, joined by a union-find over the edges. A body
+given as triangles (element.createBody's faces, a mesh) has each strip of a
+curve as two triangles, each holding one of the strip's two seams, so no seam
+was recognised and every one was drawn: a half-round ridge tile showed as a
+black band in elevation. A polygon face is its own flat, so nothing else
+changes; a low ridge or hip sent as triangles keeps its line.
+
+Tests: SmoothFacetDrawingTests, a triangulated round column draws two
+outlines and no line per flat; a triangulated 5 and 2 degree gable keeps its
+ridge.
+---
+ .../src/Geometry/Lapin.Geometry/Projection.cs | 34 +++++++++++++++++--
+ .../SmoothFacetDrawingTests.cs                | 29 ++++++++++++++++
+ 2 files changed, 60 insertions(+), 3 deletions(-)
+
+diff --git a/engine/src/Geometry/Lapin.Geometry/Projection.cs b/engine/src/Geometry/Lapin.Geometry/Projection.cs
+index cea574d..a9d73f1 100644
+--- a/engine/src/Geometry/Lapin.Geometry/Projection.cs
++++ b/engine/src/Geometry/Lapin.Geometry/Projection.cs
+@@ -87,13 +87,16 @@ public static class HiddenLines
+ 
+     /// <summary>
+     /// The edges of <paramref name="s"/> that are seams between the chords of a curve, not folds someone drew. A seam turns gently
+-    /// (between coplanar and the crease) and one of its two faces has another such edge beside it that turns the same way (both
++    /// (between coplanar and the crease) and one of its two flats has another such edge beside it that turns the same way (both
+     /// convex or both concave), by a like angle (within ×3: the first chord off a tangent flat turns half a step, an ellipse's steps
+     /// vary) and nearly parallel to it (within 25°): a curve's flats are strips between parallel seams, while a ridge, a slab's fall
+-    /// or a bent plate is one fold, and a hip meets the ridge or the other hip at an angle. Linear in the edges.
++    /// or a bent plate is one fold, and a hip meets the ridge or the other hip at an angle. A flat is the faces of one plane that
++    /// meet edge to edge (<see cref="Flats"/>): a body given as triangles (a script's mesh, <c>element.createBody</c>'s faces)
++    /// has each strip of its curve as two triangles, which together hold the strip's two seams. Linear in the edges.
+     /// </summary>
+     public static HashSet<(int, int)> ChordSeams(Solid s, Topology topo, double creaseCos)
+     {
++        var flat = Flats(s, topo);
+         var gentle = new List<((int, int) Key, Vec3 Dir, double Angle, int Sense, int FaceA, int FaceB)>();
+         foreach (var (key, uses) in topo.ByEdge)
+         {
+@@ -107,7 +110,7 @@ public static class HiddenLines
+             var d = s.Vertices[h.To] - s.Vertices[h.From];
+             if (d.Length < 1e-12) continue;
+             d = d.Normalized();
+-            gentle.Add((key, d, Math.Acos(Math.Clamp(dot, -1, 1)), Math.Sign(Vec3.Dot(Vec3.Cross(na, nb), d)), fa, fb));
++            gentle.Add((key, d, Math.Acos(Math.Clamp(dot, -1, 1)), Math.Sign(Vec3.Dot(Vec3.Cross(na, nb), d)), flat[fa], flat[fb]));
+         }
+         var seams = new HashSet<(int, int)>();
+         if (gentle.Count < 2) return seams;
+@@ -136,6 +139,31 @@ public static class HiddenLines
+         return seams;
+     }
+ 
++    /// <summary>
++    /// Each face's flat: the faces of one plane (within <see cref="FeatureCos"/>) that meet edge to edge, as one number (union-find
++    /// over the edges). A polygon face is its own flat; triangles of one polygon are one flat again.
++    /// </summary>
++    static int[] Flats(Solid s, Topology topo)
++    {
++        var parent = new int[s.Faces.Length];
++        for (var i = 0; i < parent.Length; i++) parent[i] = i;
++        int Find(int x)
++        {
++            while (parent[x] != x) { parent[x] = parent[parent[x]]; x = parent[x]; }
++            return x;
++        }
++        foreach (var (_, uses) in topo.ByEdge)
++        {
++            if (uses.Count != 2) continue;
++            int fa = topo.HalfEdges[uses[0]].Face, fb = topo.HalfEdges[uses[1]].Face;
++            if (fa == fb || Vec3.Dot(s.Faces[fa].Normal, s.Faces[fb].Normal) <= FeatureCos) continue;
++            int ra = Find(fa), rb = Find(fb);
++            if (ra != rb) parent[ra] = rb;
++        }
++        for (var i = 0; i < parent.Length; i++) parent[i] = Find(i);
++        return parent;
++    }
++
+     sealed class Occluder
+     {
+         public required List<Vec2[]> Rings;
+diff --git a/engine/tests/Lapin.Engine.Tests/SmoothFacetDrawingTests.cs b/engine/tests/Lapin.Engine.Tests/SmoothFacetDrawingTests.cs
+index 0a5e07d..4e6c5bb 100644
+--- a/engine/tests/Lapin.Engine.Tests/SmoothFacetDrawingTests.cs
++++ b/engine/tests/Lapin.Engine.Tests/SmoothFacetDrawingTests.cs
+@@ -46,6 +46,35 @@ public class SmoothFacetDrawingTests
+         Assert.DoesNotContain(hidden, s => Vertical(s) && Math.Abs(s.A.X) < 0.49);
+     }
+ 
++    /// <summary><paramref name="s"/> with every face of more than three corners given as a fan of triangles, as a mesh or a script's body arrives.</summary>
++    static Solid Triangulated(Solid s) => s with
++    {
++        Faces = [.. s.Faces.SelectMany(f => f.Outer.Length <= 3 || f.Holes.Length > 0 ? [f]
++            : Enumerable.Range(1, f.Outer.Length - 2).Select(i => f with { Outer = [f.Outer[0], f.Outer[i], f.Outer[i + 1]] }))],
++    };
++
++    [Fact]
++    public void A_round_column_given_as_triangles_draws_as_the_same_curve()
++    {
++        // A body made of triangles (element.createBody's faces, a mesh): each flat of the curve is two triangles, which hold its
++        // two seams between them. Seen from the side it draws as the polygon column does: two outlines, no line per flat.
++        var column = Triangulated(Extrude(Circle(0.5, 24), new Vec3(0, 0, 3)));
++        Assert.True(column.Faces.All(f => f.Outer.Length == 3));
++        var view = ViewFrame.Horizontal(new Vec3(0, -5, 0), new Vec2(0, 1));
++        var (smooth, _, _) = HiddenLines.Draw([(column, 0)], view, chords: true);
++        Assert.Equal(2, smooth.Count(Vertical));
++        var (faceted, _, _) = HiddenLines.Draw([(column, 0)], view);
++        Assert.Equal(13, faceted.Count(Vertical));
++    }
++
++    [Fact]
++    public void A_low_ridge_given_as_triangles_keeps_its_line()
++    {
++        // Rejoining triangles into flats finds no curve where there is one fold: a 5° gable sent as triangles still draws its ridge.
++        Assert.True(Ridge(HiddenLines.Draw([(Triangulated(Gable(5)), 0)], Down, chords: true).Lines));
++        Assert.True(Ridge(HiddenLines.Draw([(Triangulated(Gable(2)), 0)], Down, chords: true).Lines));
++    }
++
+     [Fact]
+     public void A_box_still_draws_every_edge_it_shows()
+     {
+-- 
+2.43.0
+

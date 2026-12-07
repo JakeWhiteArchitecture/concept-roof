@@ -1,0 +1,217 @@
+From 290020e8c0b5f391997a309aa64382bd1d9e18a6 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Thu, 3 Dec 2026 15:22:39 +0000
+Subject: [PATCH] feat(studio): a closed body a script gives can cut elements
+ (studio.cutWithBody)
+
+A Studio cutter could only be a profile pushed out of a plane, so a script following a surface that
+falls two ways over a wall (everything above a roof's underside, over a wall the slopes cross at an
+angle) needed many strips, and a body a script made could not cut at all: Lapin's cut order let the
+wall cut it first.
+
+studio.cutWithBody {body, cut: [ids], name?, storeyId?, units?, class?} takes the body as
+element.createBody does, refuses one that is not closed, and makes a void Studio body solid with a
+Lapin cut relation to each element, as studio.extrude(cut) does: not drawn, each element cut once.
+
+A body given as {positions, indices} that its indices close is kept as given: its points are not
+welded to the 0.1 mm grid, which pinched the thin triangles of a curved wall's cutter open, so it
+was refused as not closed.
+
+Test: a box under a plane falling two ways cuts a wall to the plane, is not drawn, undo and redo,
+deleted the wall is whole; an open body or nothing to cut is refused; an indexed mesh closed by
+its indices cuts with its points as given, and one that is not closed is refused.
+---
+ .../Studio/Lapin.Studio/StudioModule.Edit.cs  | 81 +++++++++++++++++++
+ .../Platform/Lapin.Protocol/catalogue.json    |  1 +
+ .../Lapin.Engine.Tests/StudioEditorTests.cs   | 71 ++++++++++++++++
+ 3 files changed, 153 insertions(+)
+
+diff --git a/engine/src/Modules/Studio/Lapin.Studio/StudioModule.Edit.cs b/engine/src/Modules/Studio/Lapin.Studio/StudioModule.Edit.cs
+index d7ce607..44ead6e 100644
+--- a/engine/src/Modules/Studio/Lapin.Studio/StudioModule.Edit.cs
++++ b/engine/src/Modules/Studio/Lapin.Studio/StudioModule.Edit.cs
+@@ -62,6 +62,87 @@ public sealed partial class StudioModule
+             return null;
+         });
+         r.Command("fromElement", "Make a Studio solid", FromElement);
++        r.Command("cutWithBody", "Cut with a body", CutWithBody);
++    }
++
++    /// <summary>
++    /// A cutter of any closed shape a script gives (<c>{body, cut: [ids], name?, storeyId?, units?}</c>, the body as
++    /// <c>element.createBody</c> takes it): a Studio solid that cuts those elements and is not drawn itself, as an extrusion
++    /// made to cut is. Where a cutter in one plane needs many strips to follow a surface (everything above a roof's
++    /// underside, over a wall the slopes cross at an angle), one body does it, and each element it cuts is built once.
++    /// </summary>
++    static JsonNode? CutWithBody(ICommandContext ctx, JsonObject a)
++    {
++        var cuts = (a["cut"] as JsonArray)?.Select(x => (string?)x).OfType<string>().Distinct().ToList() ?? [];
++        if (cuts.Count == 0) throw new CommandException("Give the elements to cut (cut).");
++        foreach (var id in cuts) if (ctx.Model.Get(id) is null || Spatial.StoreyOf(ctx.Model, id) == null) throw new CommandException($"There is no element {id} to cut.");
++        var scale = ExternalBodies.UnitsOf(a["units"]);
++        JsonObject stored;
++        Vec3 at;
++        int triangles;
++        IReadOnlyList<string> notes;
++        // A mesh closed as given (each edge of a triangle met once the other way, by its indices: a boolean library's own
++        // output) is kept exactly, points not welded to the 0.1 mm grid a script's body is: the weld would fold a feature
++        // finer than that (two of its faces a hair apart) into an edge of four triangles, and refuse a sound body.
++        if (ExactMesh(a["body"], scale) is var (verts, tris))
++        {
++            at = Foot(verts);
++            var v = verts.SelectMany(p => new[] { p.X - at.X, p.Y - at.Y, p.Z - at.Z }).ToArray();
++            stored = new JsonObject { ["parts"] = new JsonArray(StoredBodies.WritePart("Cutter", "#c9ced6", v, [.. tris.SelectMany(t => new[] { t.A, t.B, t.C })])) };
++            (triangles, notes) = (tris.Count, []);
++        }
++        else
++        {
++            var body = ExternalBodies.Read(a["body"], scale);
++            if (!body.Closed) throw new CommandException("A cutter's body must be closed: " + string.Join("; ", body.Notes));
++            at = Foot(body.Parts.SelectMany(p => p.Vertices).ToList());
++            stored = StoredBodies.Write(body.Parts.Select(p => (p.Name, p.Color, (IReadOnlyList<Vec3>)p.Vertices.Select(v => v - at).ToList(), (IReadOnlyList<(int, int, int)>)p.Triangles)));
++            (triangles, notes) = (body.Triangles, body.Notes);
++        }
++        var (cls, exportAs) = ClassOf((string?)a["class"]);
++        var attrs = new JsonObject { ["operation"] = "body", [BodyKey] = stored, ["at"] = Features.J(at), ["rotation"] = 0, ["void"] = true };
++        if (exportAs != null) attrs["exportAs"] = exportAs;
++        var name = ((string?)a["name"])?.Trim() is { Length: > 0 } n ? n : "Cutter";
++        var e = new Entity(ctx.NewId(), cls, name, attrs);
++        ctx.Add(e);
++        var storey = (string?)a["storeyId"] ?? Spatial.StoreyOf(ctx.Model, cuts[0])?.Id ?? throw new CommandException("The project has no storey.");
++        Spatial.Contain(ctx, storey, e.Id);
++        foreach (var target in cuts)
++            ctx.AddRelation(new Relation(ctx.NewId(), IfcClass.RelInterferesElements, target, [e.Id], new JsonObject { ["interferenceType"] = "Subtract", ["name"] = "Lapin cut" }));
++        return new JsonObject { ["id"] = e.Id, ["triangles"] = triangles, ["notes"] = new JsonArray([.. notes.Select(x => (JsonNode)x)]) };
++    }
++
++    /// <summary>The middle of a body's foot: where a body solid's own coordinates start.</summary>
++    static Vec3 Foot(IReadOnlyList<Vec3> all) => new((all.Min(p => p.X) + all.Max(p => p.X)) / 2, (all.Min(p => p.Y) + all.Max(p => p.Y)) / 2, all.Min(p => p.Z));
++
++    /// <summary>A body given as one mesh <c>{positions, indices}</c> that is closed by its indices as it is; null otherwise (or if it is anything else).</summary>
++    static (List<Vec3> Verts, List<(int A, int B, int C)> Tris)? ExactMesh(JsonNode? n, double scale)
++    {
++        if (n is not JsonObject o || o["positions"] is not JsonArray pos || o["indices"] is not JsonArray idx) return null;
++        if (pos.Count % 3 != 0 || idx.Count % 3 != 0 || idx.Count / 3 > ExternalBodies.MaxTriangles || idx.Count < 12) return null;
++        var verts = new List<Vec3>(pos.Count / 3);
++        for (var i = 0; i < pos.Count; i += 3)
++        {
++            if (Json.Number(pos[i]) is not { } x || Json.Number(pos[i + 1]) is not { } y || Json.Number(pos[i + 2]) is not { } z || !double.IsFinite(x + y + z)) return null;
++            if (Math.Max(Math.Abs(x), Math.Max(Math.Abs(y), Math.Abs(z))) * scale > 10_000) return null;
++            verts.Add(new Vec3(x * scale, y * scale, z * scale));
++        }
++        var tris = new List<(int, int, int)>(idx.Count / 3);
++        var edges = new Dictionary<(int, int), int>();
++        for (var i = 0; i < idx.Count; i += 3)
++        {
++            var t = new int[3];
++            for (var k = 0; k < 3; k++)
++            {
++                if (Json.Number(idx[i + k]) is not { } d || d != Math.Floor(d) || d < 0 || d >= verts.Count) return null;
++                t[k] = (int)d;
++            }
++            if (t[0] == t[1] || t[1] == t[2] || t[0] == t[2]) return null;
++            tris.Add((t[0], t[1], t[2]));
++            foreach (var e in new[] { (t[0], t[1]), (t[1], t[2]), (t[2], t[0]) }) edges[e] = edges.GetValueOrDefault(e) + 1;
++        }
++        foreach (var ((x, y), c) in edges) if (c != 1 || edges.GetValueOrDefault((y, x)) != 1) return null;
++        return (verts, tris);
+     }
+ 
+     /// <summary>A face as the 3D view lights it: its outline, or the region of it round the pick when sketched lines split it.</summary>
+diff --git a/engine/src/Platform/Lapin.Protocol/catalogue.json b/engine/src/Platform/Lapin.Protocol/catalogue.json
+index be08634..7fa12ec 100644
+--- a/engine/src/Platform/Lapin.Protocol/catalogue.json
++++ b/engine/src/Platform/Lapin.Protocol/catalogue.json
+@@ -826,6 +826,7 @@
+     {"name":"studio.constrainPart","module":"studio","label":"Constrain part","args":[{"name":"id","type":"str"}]},
+     {"name":"studio.createFamily","module":"studio","label":"New family","args":[{"name":"def"},{"name":"name","type":"str"},{"name":"constrain","type":"bool"}]},
+     {"name":"studio.createPart","module":"studio","label":"New part","args":[{"name":"def"},{"name":"name","type":"str"},{"name":"constrain","type":"bool"}]},
++    {"name":"studio.cutWithBody","module":"studio","label":"Cut with a body","args":[{"name":"cut","type":"list"},{"name":"units"},{"name":"body"},{"name":"class","type":"str"},{"name":"name","type":"str"},{"name":"storeyId","type":"str"}]},
+     {"name":"studio.deleteFamily","module":"studio","label":"Delete family","args":[{"name":"id","type":"str"}]},
+     {"name":"studio.deletePart","module":"studio","label":"Delete part","args":[{"name":"id","type":"str"}]},
+     {"name":"studio.dragSketch","module":"studio","label":"Drag in sketch","args":[{"name":"viewId","type":"str"},{"name":"shape","type":"str"},{"name":"part","type":"str"},{"name":"to"}]},
+diff --git a/engine/tests/Lapin.Engine.Tests/StudioEditorTests.cs b/engine/tests/Lapin.Engine.Tests/StudioEditorTests.cs
+index 2d7f3b2..7549cf0 100644
+--- a/engine/tests/Lapin.Engine.Tests/StudioEditorTests.cs
++++ b/engine/tests/Lapin.Engine.Tests/StudioEditorTests.cs
+@@ -241,6 +241,77 @@ public class StudioEditorTests
+         Assert.Equal(before - 1 * 0.3 * 1, Vol(f, wall), 6);
+     }
+ 
++    // A box whose underside is the plane z = 1 + x/4 + y/2, up to z = 10: over the wall a slope no one extrusion follows.
++    static JsonObject SlopedBox(double x0, double x1, double y0, double y1)
++    {
++        JsonArray B(double x, double y) => J3(x, y, 1 + x / 4 + y / 2);
++        JsonArray T(double x, double y) => J3(x, y, 10);
++        JsonObject F(params JsonArray[] pts) => new() { ["outer"] = new JsonArray([.. pts]) };
++        return new JsonObject { ["faces"] = new JsonArray(
++            F(B(x0, y0), B(x0, y1), B(x1, y1), B(x1, y0)), F(T(x0, y0), T(x1, y0), T(x1, y1), T(x0, y1)),
++            F(B(x0, y0), B(x1, y0), T(x1, y0), T(x0, y0)), F(B(x1, y0), B(x1, y1), T(x1, y1), T(x1, y0)),
++            F(B(x1, y1), B(x0, y1), T(x0, y1), T(x1, y1)), F(B(x0, y1), B(x0, y0), T(x0, y0), T(x0, y1))) };
++    }
++
++    [Fact]
++    public void A_closed_body_a_script_gives_cuts_walls_and_is_not_drawn()
++    {
++        var f = F();
++        var type = f.Type("Block", ("Concrete", 0.3, true));
++        var a = f.Wall(0, 0, 4, 0, type);
++        var b = f.Wall(10, 0, 14, 0, type);
++        var full = Vol(f, a);
++        var height = full / (4 * 0.3);
++        Assert.True(height > 2.1);
++        // Everything above the sloping plane, over the first wall: it keeps 4 × 0.3 × 1.5 (the plane's mean height over it).
++        var made = f.Run("studio.cutWithBody", new JsonObject { ["body"] = SlopedBox(-1, 5, -1, 1), ["cut"] = new JsonArray(a), ["name"] = "Above the roof" })!;
++        var cutter = (string)made["id"]!;
++        Assert.Equal(1.8, Vol(f, a), 6);
++        Assert.Equal(full, Vol(f, b), 9);
++        Assert.Empty(f.Session.Geometry(cutter)!.Parts);
++        Assert.Equal("Above the roof", f.Model.Get(cutter)!.Name);
++        // Undone, the wall is whole and the cutter gone; redone, cut again.
++        f.Session.Undo();
++        Assert.Equal(full, Vol(f, a), 6);
++        Assert.Null(f.Model.Get(cutter));
++        f.Session.Redo();
++        Assert.Equal(1.8, Vol(f, a), 6);
++        // Removed, the wall is whole again.
++        f.Run("element.delete", new JsonObject { ["ids"] = new JsonArray(cutter) });
++        Assert.Equal(full, Vol(f, a), 6);
++        // One that does not close, or with nothing to cut, is refused, saying why.
++        var open = SlopedBox(-1, 5, -1, 1);
++        open["faces"]!.AsArray().RemoveAt(1);
++        Assert.Throws<CommandException>(() => f.Run("studio.cutWithBody", new JsonObject { ["body"] = open, ["cut"] = new JsonArray(a) }));
++        Assert.Throws<CommandException>(() => f.Run("studio.cutWithBody", new JsonObject { ["body"] = SlopedBox(-1, 5, -1, 1), ["cut"] = new JsonArray() }));
++    }
++
++    [Fact]
++    public void A_mesh_closed_by_its_indices_cuts_with_its_points_as_given()
++    {
++        // The sloped box as one mesh, its underside 0.03 mm off the 0.1 mm grid a script's body is welded to: kept as given.
++        var f = F();
++        var type = f.Type("Block", ("Concrete", 0.3, true));
++        var a = f.Wall(0, 0, 4, 0, type);
++        const double up = 0.00003;
++        var (x0, x1, y0, y1) = (-1.0, 5.0, -1.0, 1.0);
++        var pts = new[] { (x0, y0), (x1, y0), (x1, y1), (x0, y1) };
++        var positions = new JsonArray();
++        foreach (var (x, y) in pts) { positions.Add(x); positions.Add(y); positions.Add(1 + up + x / 4 + y / 2); }
++        foreach (var (x, y) in pts) { positions.Add(x); positions.Add(y); positions.Add(10.0); }
++        int[] quads = [0, 3, 2, 1, 4, 5, 6, 7, 0, 1, 5, 4, 1, 2, 6, 5, 2, 3, 7, 6, 3, 0, 4, 7];
++        var indices = new JsonArray();
++        for (var q = 0; q < quads.Length; q += 4)
++            foreach (var k in new[] { 0, 1, 2, 0, 2, 3 }) indices.Add(quads[q + k]);
++        var mesh = new JsonObject { ["positions"] = positions, ["indices"] = indices };
++        var cutter = (string)f.Run("studio.cutWithBody", new JsonObject { ["body"] = mesh.DeepClone(), ["cut"] = new JsonArray(a) })!["id"]!;
++        Assert.Equal(4 * 0.3 * (1.5 + up), Vol(f, a), 9);
++        Assert.Empty(f.Session.Geometry(cutter)!.Parts);
++        // A mesh that is not closed by its indices goes the way of a script's body: welded, then refused when still open.
++        indices.RemoveRange(0, 3);
++        Assert.Throws<CommandException>(() => f.Run("studio.cutWithBody", new JsonObject { ["body"] = mesh, ["cut"] = new JsonArray(a) }));
++    }
++
+     [Fact]
+     public void A_cut_drawn_on_another_view_leaves_a_wall_cut_before_it_alone()
+     {
+-- 
+2.43.0
+

@@ -24,14 +24,17 @@ Stage 1 built **a gable roof on a rectangle**; stage 2 adds the wall plates and 
 | The build-up from a Lapin roof type; layers added, removed, renamed and reordered in the wizard | Saving the edited layers back to the roof type |
 | How far each layer runs past the overhang, at the eaves and at the gables | A different detail on each edge |
 | Any plan (L, T, U, Z...): the slopes cut along Lapin's own ridges, hips and valleys, one pitch everywhere | Different pitches on one roof |
-| Each end of the building a gable, a hip, a half hip or a gablet, set in the wizard | A gablet's small gable left open (no infill) |
+| Each end of the building a gable, a hip, a half hip or a gablet, set in the wizard; a gablet's small gable tile-hung, with a verge like the gables' | A gablet's infill as a full build-up (it is one panel of the tiling material) |
 | Each edge's overhang set by dragging the roof's dashed outline on the plan | |
-| Each layer cut plumb or square to the slope at the eaves | A slimmer build-up in the overhang (stage 3) |
+| Each layer cut plumb or square to the slope at the eaves (the tiles square by default) | A slimmer build-up in the overhang (stage 3) |
 | A flat soffit: the pointed foot of the rafter zone cut off level | Mono-pitch roofs, and a hipped roof on a plain rectangle (stage 3) |
-| A wall plate under each eave, on a chosen skin, stopped at the gable walls and mitred where two eaves meet | "Back to sketch", to reshape the outline (stage 3) |
+| A wall plate under each structural eaves wall (as Lapin's Structural tick says), on a chosen skin and as wide as it unless set otherwise, stopped at the gable walls and mitred where two eaves meet | "Back to sketch", to reshape the outline (stage 3) |
 | The rafter notch: a third of the rafter zone, a depth or a seat length | A different pitch for a half hip's or a gablet's hip slope |
 | The walls cropped to the roof skin by skin, the plate's skin under the plate | Gutters |
+| Half-round ridge and hip tiles, dry ridge or mortar bedded (a solid bed, or along the edges), hip irons if wanted, a terracotta finial on a cone's apex | Other ridge profiles (angled, segmental), dry-fix hip rolls and ridge vents |
 | Reopen a Concept Roof to change it; it is rebuilt in place | |
+| A roof read from the walls alone, no sketch: hipped all round, a plan with inside corners too (a wing ending in a half round among them), a cone over a curved wall (its chords by Lapin's own rule, meeting on creases) | Ends other than hips on a curved plan's round end |
+| One wall plate along a curved wall, following its chords | |
 
 **It needs [Solid Operations](https://github.com/JakeWhiteArchitecture/solid-operations)** (see `requirements.txt`),
 which crops the walls: each wall is raised past the ridge and everything above the roof and its wall plates is
@@ -52,6 +55,18 @@ mitre under every valley and hip.
 
 ![A T: two valleys, hipped ends](docs/t-plan.png)
 
+### Roofs read from walls
+
+With no sketch, select the walls round the building, straight or curved, and the roof is read from them, hipped all
+round (the wizard can then turn its straight ends into gables, half hips or gablets). Over a curved wall the roof is a
+cone: Lapin's own chords round the curve, the slopes over them meeting on creases at the curve's centre, and one wall
+plate runs along the whole curved wall following its chords. Plans with inside corners work too, a wing ending in a
+half round among them; where a cone's creases meet at the top of the roof, a terracotta finial stands on the apex.
+
+![A round plan read from its walls: a cone with a finial on its apex; the roof hidden on the right, the wall plate following the curved wall](docs/walls-round-plan.png)
+
+![An L whose wing ends in a half round, read from its walls: the ridge runs into the finial over the half round's centre; the roof hidden on the right](docs/walls-round-end-l.png)
+
 ### The ends: gable, hip, half hip or gablet
 
 Each end of the building (an edge with an eave either side, square to them, where a ridge stops) can be a **gable**,
@@ -61,6 +76,80 @@ the way to the ridge. The hips where an L's wings meet are not ends and stay as 
 cut to the hip slope over it; a gablet's eave carries a wall plate like any other.
 
 ![An L with a half hip at one end (left) and a gablet at the other (right); the roof hidden below](docs/half-hip-gablet.png)
+
+A gablet's small gable is a 100 mm tile-hung panel standing on the hip slope's top edge, and its two side slopes run
+out over it in a verge like a gable's, the same projection and the same build-up: barge, soffit and all. At its foot
+the verge comes down onto the hip slope, each layer cut along the top of the hip's tiles; the verge's tiles are one
+with the hip's there, so no seam is drawn where they meet.
+
+![The gablet: a tile-hung infill under a verge that matches the gables](docs/gablet-verge.png)
+
+![The foot of a gablet's verge: its soffit and barge come down onto the hip's tiles](docs/gablet-foot.png)
+
+![Through the gablet's verge: the infill on the hip's top edge, the verge's air running into the void over the insulation](docs/gablet-verge-section.png)
+
+### At the gable walls
+
+Over a gable wall the rafter zone's insulation runs on across the wall head to the wall's own cavity insulation, so
+there is no cold bridge there, and the 50 mm ventilated void runs on over it. The lowest internal finish (the
+plasterboard) mitres into the wall's plaster, as at the eaves, and the layers above it run on over the plaster to its
+back. The air in the rafter zone is one: the eaves overhang, the gable's barge and the void over the insulation are a
+single solid, with only the insulation's outline drawn inside it.
+
+![Section through a gable: the insulation over the wall head meets the cavity insulation; the plasterboard mitres into the plaster](docs/gable-wall-head.png)
+
+### Ridge and hip tiles
+
+Half-round tiles (250 mm wide, 15 mm thick, of the top layer's material) run along every ridge and hip in one piece,
+resting on the tiles either side. A **dry ridge** sits on a 50 x 38 mm timber ridge batten held over the apex; a
+**mortar bedded** ridge sits on solid mortar filling the tile down to the tiles either side (or, set on the Build-up
+step, on a bed under each edge, 75 mm in from the edge); cut by a section, the mortar shows a sand stipple. A ridge runs out to the verges
+(over a gablet, out to its verge too), and its open end is closed there: a dry ridge's like a closed-end ridge tile,
+an end the tile's thickness proud of the verge, over its own curve and hanging down over the verge to the foot of the
+tiles, straight across, one piece with the tile; a bedded one's with mortar. Where runs meet (a hipped end, an L's corner, a T) the tiles are **mitred three ways**: every tile's axis passes
+through one point over the meeting, so each pair meets edge to edge on the plane between them and no saddle is
+needed. The hips rest on the tiles and the ridge is lifted to meet them (about 30 mm at 40°, on a dry ridge's
+brackets or a deeper bed). A mortar bedded ridge can instead be laid **over the hips**: the hips are mitred
+into each other on the ridge's line, the ridge's last tile, 600 mm long, is tipped up (10° by default, which clears the hip tiles on usual pitches; set lower, their tops are cut down to fit) and runs on
+half its width past their meeting to cover the mitre, the mortar under it is thickened to follow, and the hips run on up under it to the ridge's line,
+their tops cut down to fit under it, as they are on site. Steeper than about 40° a half-round tile cannot rest on its edges, so it
+sits up on the apex with its crown 10 mm clear. A hip runs on to its foot and is cut off flush with the tiles' own eaves
+either side (square to the slope, as the tiles are by default); a half hip's hips stop the same way at the raised eave.
+A dry hip's end is closed the same way, the tile's thickness proud of those faces, over the tile's own curve and down
+over the tiles' depth, one piece with the tile. A mortar bedded hip's point, where the two faces meet, is rounded off at 60% of the tile's radius. Under its foot the tiles give way to mortar: across to where the tile's underside comes
+down on the tiles, from the eaves to 150 mm up under the tile, through the tiles' whole depth, one solid with the bed under the
+tile, the tiles cut back around it. A galvanised hip iron at each foot can be switched on (it is left out at concept stage). Each tile's half circle is
+made of flat strips; where a three-way mitre's crease crosses it, the crease takes a corner of the curve and the strips
+are spread evenly either side, none narrower than 10 mm, so Lapin (which keeps points to 0.1 mm) draws no stray fold
+along a hip.
+
+Where a cone's creases meet at the top of the roof (a round plan, or a wing ending in a half round), a terracotta
+**finial** stands on the apex: a hollow bonnet (15 mm walls, open underneath where it sits on the tiles) with a
+rolled bead at its foot, a collar, a solid stem with four fleur scrolls (each a strap bowed a little out from the stem,
+running up into a close-wound volute under the block), and a spire, about 650 mm tall over all. It is turned as one
+solid (with manifold3d), cut to the slopes under it and around the ridge tiles that run in under its bonnet, its points
+welded to 0.1 mm as Lapin keeps them with no sliver of a triangle left. A ridge running in under its bonnet is left
+open-ended there (no end cap or end fill, which the bonnet would hide). It is a part of the ridge covering in the Ridge tile material. It can be switched off on the Ridge step. A rounded corner whose hip
+runs on up from its apex gets none.
+
+![The finial on a wing's half round, the ridge running in under its bonnet; through it at 1:5, the bonnet hollow over the ridge tile's open end](docs/ridge-finial.png)
+
+The ridge and hip tiles are in a material of their own, Ridge tile (made in the roof's colour, with no tiling hatch in
+elevation), and an element of their own (an IFC roof covering, ROOFING), with the batten or mortar (and any hip
+irons) as its parts: they can be scheduled and hidden on their own, and they cut no walls. Turn them off, or change the
+fixing, on the Build-up step.
+
+| A dry hip's foot | A mortar bedded hip's foot |
+|---|---|
+| ![A dry hip's foot: cut off flush with the tiles' eaves, its closed end standing the tile's thickness proud](docs/ridge-hip-foot.png) | ![A mortar bedded hip's foot: cut off flush with the tiles' eaves, its point rounded, solid mortar under it in place of the tiles](docs/ridge-hip-foot-bedded.png) |
+
+| A hipped end | An L's corner |
+|---|---|
+| ![A hipped end mitred three ways: the ridge and both hips meet in a point](docs/ridge-hipped-end.png) | ![An L's corner mitred three ways: both ridges and the hip meet in a point](docs/ridge-l-corner.png) |
+
+| A ridge's end at a verge | A mortar bedded ridge laid over the hips |
+|---|---|
+| ![A dry ridge's end at a gable's verge: closed over the tile's curve and hanging down over the verge, the tile's thickness proud of it](docs/ridge-verge-end.png) | ![The last ridge tile, 600 mm long, tipped up 10° over the two mitred hips, their tops cut down under it](docs/ridge-over-the-hips.png) |
 
 ### Overhangs on the plan
 
@@ -88,7 +177,9 @@ On a plan other than a rectangle, which edges are gables comes from the roof you
 1. In Lapin, switch on **Preferences → Developer extras** to get the Script panel.
 2. Draw a roof with Lapin's **Roof** tool, on a rectangle or any other plan, and set which edges are gables. This is the
    sketch: only its outline, edges, pitch and overhangs matter.
-3. Select the sketch. (With nothing selected, the tool takes the only roof in the model.)
+3. Select the sketch. (With nothing selected, the tool takes the only roof in the model.) Or skip the sketch and
+   select the walls round the building, straight or curved: the roof is read from them, hipped all round, and the
+   wizard can turn its ends into gables, half hips or gablets.
 4. Paste `concept_roof.py` into the Script panel and press **Run**.
 5. Work through the wizard and press **Apply**. The roof is built, the walls are attached and the sketch is removed,
    all as one undo step.
@@ -96,6 +187,17 @@ On a plan other than a rectangle, which edges are gables comes from the roof you
 
 Things to know:
 
+- **Any wall type works.** A wall with no layer build-up (an imported one) is taken whole, as one layer. A wall plate
+  goes only on walls Lapin takes as structural: its own **Structural** tick, else its type's, else Lapin's rule (a wall
+  is structural unless it is a partition). The plate is as wide as the layer it sits on, unless **Match the width of
+  the layer it sits on** is unticked on the Wall plate step.
+- **The wall type the tests use** is in [`types/cavity-wall-318.json`](types/cavity-wall-318.json): brick 103, cavity
+  insulation 100, blockwork 100 (the core) and plaster 15, outside to inside, with its materials. Import it in the wall
+  types dialog with **Import…**.
+- **Lapin lays a wall's first layer on the right of the direction it was drawn in.** Walls drawn anticlockwise round
+  the building have the brick outside; drawn clockwise they have it inside, and the plate (on the core) and the
+  overhangs (from the outer face) follow. The wizard says when walls under the roof are the wrong way round and offers
+  to flip them (Lapin's **Flip**, under a wall's layers in Properties, does the same).
 - **Install Solid Operations first** into the Python Lapin uses:
   `pip install --user git+https://github.com/JakeWhiteArchitecture/solid-operations@main`.
 - **Lapin draws the cutters' outlines in 3D** while **Drafts in 3D** is on (View settings); turn it off to hide them.

@@ -61,7 +61,8 @@ def main(argv: list[str]) -> int:
         pick = """
         ("set", lambda st: (to_plan(st), st.__setitem__("ends", dict(zip(sorted(roof_ends(st), key=lambda k: int(k[1:])),
                                                                          [{"form": "half"}, {"form": "gablet"}]))), apply_ends(st))),
-        ("go", 0),"""
+        ("go", 0),
+        ("set", lambda st: st["ridge"].update(fixing="mortar", apex="over")),  # bedded, the ridge over the hips"""
     head = PILOT % {"dir": folder, "shot": shot, "ends": pick}
     if os.environ.get("DISPLAY"):
         head += f"import os; os.environ.setdefault('DISPLAY', {os.environ['DISPLAY']!r})\n"
@@ -87,6 +88,11 @@ def main(argv: list[str]) -> int:
     if not end.get("ok"):
         print("the run failed:", end.get("error"), "\n", end.get("traceback"))
         return 1
+    coverings = [n for n in cr.snapshot()["nodes"] if n["type"] == "IfcCovering"]
+    assert len(coverings) == 1, f"one element of ridge and hip tiles, not {len(coverings)}"
+    (roof_id, built), = cr.concept_roofs()
+    assert built.get("ridge_made") == coverings[0]["id"] and built["ridge"]["fixing"] == ("mortar" if ends else "dry"), built["ridge"]
+    assert built["ridge"].get("apex", "mitre") == ("over" if ends else "mitre"), built["ridge"]
     plates = [n for n in cr.snapshot()["nodes"] if n["type"] == "IfcMember"]
     assert len(plates) == (4 if plan else 2) + (1 if ends else 0), plates  # a gablet's end is an eave, with a plate
     roofs = [n for n in cr.snapshot()["nodes"] if n["type"] == "IfcRoof"]

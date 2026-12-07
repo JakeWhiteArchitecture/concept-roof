@@ -1,0 +1,243 @@
+From 6662c291011f4ff469d5e62d5303fd2bd0be8d7a Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 4 Dec 2026 15:20:35 +0000
+Subject: [PATCH] fix(drawing): a cone laid in flats takes its roof's surface
+ hatch
+
+A roof's flats narrower than EdgeWidth take no hatch (its eaves and verges),
+measured over neighbouring faces in one plane. A cone's flats, by Chords, are
+long thin triangles that fold a degree or two from each other, so each was
+measured alone and every one was taken for an edge: a curved roof drew without
+its tiling. Neighbours folding less than SmoothFold (8 degrees) are now one
+surface; an eave or verge meets its slope square or plumb, far more than that.
+
+Hatching them made an elevation of a cone take minutes: every flat meets every
+other at the apex, so their boxes all meet and each face was swept against all,
+their crossings everywhere near the apex. Now a face wholly behind another's
+plane, or with that face wholly in front of its own, is not swept against it
+(it cannot hide it), and a face of one convex loop sees the faces in front cut
+to its outline first. Both are exact: the same cells, fewer pieces (the
+material graphics snapshot's facade hatch: 952 pieces to 847, the same length).
+A half cone apse's south elevation: 192 s to 3 s (Debug).
+---
+ .../src/Geometry/Lapin.Geometry/ViewFaces.cs  | 71 ++++++++++++++++++-
+ .../Platform/Lapin.Platform/SurfaceHatches.cs | 20 ++++--
+ .../MaterialGraphicsReference.snap.txt        |  6 +-
+ .../Lapin.Engine.Tests/RoofEdgeHatchTests.cs  | 50 +++++++++++++
+ 4 files changed, 136 insertions(+), 11 deletions(-)
+
+diff --git a/engine/src/Geometry/Lapin.Geometry/ViewFaces.cs b/engine/src/Geometry/Lapin.Geometry/ViewFaces.cs
+index a746218..afdebc9 100644
+--- a/engine/src/Geometry/Lapin.Geometry/ViewFaces.cs
++++ b/engine/src/Geometry/Lapin.Geometry/ViewFaces.cs
+@@ -126,10 +126,34 @@ public sealed class ViewFaces
+         return Math.Abs(den) < 1e-9 ? double.PositiveInfinity : Vec3.Dot(point - q, normal) / den;
+     }
+ 
+-    /// <summary>The seen faces that may stand in front of <paramref name="r"/> within a zone of the view.</summary>
++    /// <summary>
++    /// The seen faces that may stand in front of <paramref name="r"/> within a zone of the view: nearer somewhere, their boxes
++    /// meeting, and neither wholly behind <paramref name="r"/>'s plane nor with <paramref name="r"/> wholly in front of theirs
++    /// (a cone's flats all meet at its apex, so their boxes all meet, but none hides another).
++    /// </summary>
+     public List<Seen> Over(Seen r, (Vec2 Min, Vec2 Max) zone) =>
+         SeenFaces.Where(h => !ReferenceEquals(h, r) && h.MinDepth < r.MaxDepth - 1e-6
+-            && !(h.Box.Max.X <= zone.Min.X || h.Box.Min.X >= zone.Max.X || h.Box.Max.Y <= zone.Min.Y || h.Box.Min.Y >= zone.Max.Y)).ToList();
++            && !(h.Box.Max.X <= zone.Min.X || h.Box.Min.X >= zone.Max.X || h.Box.Max.Y <= zone.Min.Y || h.Box.Min.Y >= zone.Max.Y)
++            && !Behind(h, r) && !Behind(r, h, front: true)).ToList();
++
++    /// <summary>
++    /// Whether every corner of <paramref name="a"/> lies behind the plane of <paramref name="b"/> (seen from the eye; with
++    /// <paramref name="front"/>, in front of it), to a hair: along any ray of the view <paramref name="a"/> is then never
++    /// nearer than <paramref name="b"/> (nor, with <paramref name="front"/>, farther). A seen face's normal looks at the eye,
++    /// a slant of 0.02 at least, so a hair (a micrometre) off its plane is under the tenth of a millimetre of depth
++    /// <see cref="Visible(Seen, List{List{Vec2[]}}?, ValueTuple{Vec2, Vec2}?)"/> asks of a face in front.
++    /// </summary>
++    static bool Behind(Seen a, Seen b, bool front = false)
++    {
++        var n = b.Face.Normal;
++        foreach (var l in a.Loops)
++            foreach (var v in l)
++            {
++                var d = Vec3.Dot(v - b.P0, n);
++                if (front ? d < -1e-6 : d > 1e-6) return false;
++            }
++        return true;
++    }
+ 
+     /// <summary>
+     /// What of a seen face no nearer face hides, as trapezoids in the view: within <paramref name="zone"/> (its box when
+@@ -141,10 +165,51 @@ public sealed class ViewFaces
+     {
+         var n = r.Face.Normal;
+         var p0 = r.P0;
+-        return Cells(r.View, within, over.Select(h => h.View).ToList(),
++        // A face of one convex loop (a cone's flat, a triangle) sees the faces in front only where they lie over it: each cut to
++        // its outline first, so the sweep meets none of their crossings beyond it (a cone's flats, every one through the apex,
++        // cross each other everywhere near it).
++        var hull = r.View.Count == 1 && Convex(r.View[0]) is var sign && sign != 0 ? r.View[0] : null;
++        var overLoops = over.Select(h => hull == null ? h.View : h.View.Select(l => ClipConvex(l, hull, Convex(hull))).Where(l => l.Length >= 3).ToList()).ToList();
++        return Cells(r.View, within, overLoops,
+             (k, at) => DepthOn(over[k].Face.Normal, over[k].P0, at) < DepthOn(n, p0, at) - 1e-4, zone).ToList();
+     }
+ 
++    /// <summary>A loop's turn when it is convex: +1 anticlockwise, −1 clockwise; 0 when it is not convex (or has no area).</summary>
++    static int Convex(Vec2[] l)
++    {
++        var sign = 0;
++        for (var i = 0; i < l.Length; i++)
++        {
++            Vec2 a = l[i], b = l[(i + 1) % l.Length], c = l[(i + 2) % l.Length];
++            var cr = (b.X - a.X) * (c.Y - b.Y) - (b.Y - a.Y) * (c.X - b.X);
++            if (Math.Abs(cr) < 1e-14) continue;
++            var s = Math.Sign(cr);
++            if (sign == 0) sign = s; else if (s != sign) return 0;
++        }
++        return sign;
++    }
++
++    /// <summary>A loop kept inside a convex loop turning <paramref name="sign"/> (Sutherland–Hodgman, side by side).</summary>
++    static Vec2[] ClipConvex(Vec2[] loop, Vec2[] hull, int sign)
++    {
++        var o = new List<Vec2>(loop);
++        for (var i = 0; i < hull.Length && o.Count >= 3; i++)
++        {
++            Vec2 a = hull[i], b = hull[(i + 1) % hull.Length];
++            double Side(Vec2 p) => sign * ((b.X - a.X) * (p.Y - a.Y) - (b.Y - a.Y) * (p.X - a.X));
++            var input = o;
++            o = new List<Vec2>(input.Count + 2);
++            for (var k = 0; k < input.Count; k++)
++            {
++                Vec2 p = input[k], q = input[(k + 1) % input.Count];
++                double sp = Side(p), sq = Side(q);
++                if (sp >= 0) o.Add(p);
++                if (sp >= 0 != sq >= 0) o.Add(p + (q - p) * (sp / (sp - sq)));
++            }
++        }
++        return [.. o];
++    }
++
+     /// <summary>
+     /// As <see cref="Visible(Seen, List{List{Vec2[]}}?, ValueTuple{Vec2, Vec2}?)"/> for the whole face, kept in a cache between
+     /// drawings: a face whose solid and whose faces in front are the same ones as last time (the same solids, as a model
+diff --git a/engine/src/Platform/Lapin.Platform/SurfaceHatches.cs b/engine/src/Platform/Lapin.Platform/SurfaceHatches.cs
+index 4babf98..77684d1 100644
+--- a/engine/src/Platform/Lapin.Platform/SurfaceHatches.cs
++++ b/engine/src/Platform/Lapin.Platform/SurfaceHatches.cs
+@@ -184,10 +184,20 @@ public static class SurfaceHatches
+     public const double EdgeWidth = 0.25;
+ 
+     /// <summary>
+-    /// Which faces of a roof part are its edges, not its surfaces: its faces joined into flats (neighbours in one plane, edge to
+-    /// edge: a body given as triangles has a slope as many), and the flats narrower than <see cref="EdgeWidth"/> (their area over
+-    /// the diagonal of their box). A tiling layer's eaves and verges are a few centimetres wide whatever their length; its slopes,
+-    /// however small a half hip's, and an upright panel (a tile-hung gable) are surfaces. By face index.
++    /// The most two neighbouring faces of a roof part may fold and still be one surface (degrees): a curve laid in flats (a
++    /// cone over a round wall, its flats by <c>Chords</c>, each a long thin triangle) is one surface, not as many edges; an eave
++    /// or a verge meets its slope square or plumb, far more than this.
++    /// </summary>
++    public const double SmoothFold = 8;
++
++    static readonly double SmoothCos = Math.Cos(SmoothFold * Math.PI / 180);
++
++    /// <summary>
++    /// Which faces of a roof part are its edges, not its surfaces: its faces joined into flats (neighbours edge to edge in one
++    /// plane, or folding less than <see cref="SmoothFold"/>: a body given as triangles has a slope as many, a cone a flat for
++    /// each chord), and the flats narrower than <see cref="EdgeWidth"/> (their area over the diagonal of their box). A tiling
++    /// layer's eaves and verges are a few centimetres wide whatever their length; its slopes, however small a half hip's, a
++    /// cone's, and an upright panel (a tile-hung gable) are surfaces. By face index.
+     /// </summary>
+     public static bool[] EdgeFaces(Solid s)
+     {
+@@ -205,7 +215,7 @@ public static class SurfaceHatches
+         {
+             if (uses.Count != 2) continue;
+             int fa = topo.HalfEdges[uses[0]].Face, fb = topo.HalfEdges[uses[1]].Face;
+-            if (fa == fb || Vec3.Dot(w.Faces[fa].Normal.Normalized(), w.Faces[fb].Normal.Normalized()) <= 0.99996) continue;
++            if (fa == fb || Vec3.Dot(w.Faces[fa].Normal.Normalized(), w.Faces[fb].Normal.Normalized()) <= SmoothCos) continue;
+             int ra = Find(fa), rb = Find(fb);
+             if (ra != rb) parent[ra] = rb;
+         }
+diff --git a/engine/tests/Lapin.Engine.Tests/MaterialGraphicsReference.snap.txt b/engine/tests/Lapin.Engine.Tests/MaterialGraphicsReference.snap.txt
+index 00893ea..6bdb12f 100644
+--- a/engine/tests/Lapin.Engine.Tests/MaterialGraphicsReference.snap.txt
++++ b/engine/tests/Lapin.Engine.Tests/MaterialGraphicsReference.snap.txt
+@@ -135,11 +135,11 @@ roof/section 1:100
+   CUT #000000 0.5 - - s=135 len=24.26 loops=0
+   CUT #000000 0.25 - - s=5 len=0.38 loops=0
+ facade/elevation 1:20
+-  SURFACE-HATCH #000000 0.13 - - s=952 len=321.77 loops=0
++  SURFACE-HATCH #000000 0.13 - - s=847 len=321.77 loops=0
+   SEEN #000000 0.25 - - s=131 len=116.69 loops=0
+ facade/elevation 1:50
+-  SURFACE-HATCH #000000 0.13 - - s=952 len=321.77 loops=0
++  SURFACE-HATCH #000000 0.13 - - s=847 len=321.77 loops=0
+   SEEN #000000 0.25 - - s=131 len=116.69 loops=0
+ facade/elevation 1:100
+-  SURFACE-HATCH #000000 0.13 - - s=952 len=321.77 loops=0
++  SURFACE-HATCH #000000 0.13 - - s=847 len=321.77 loops=0
+   SEEN #000000 0.25 - - s=131 len=116.69 loops=0
+diff --git a/engine/tests/Lapin.Engine.Tests/RoofEdgeHatchTests.cs b/engine/tests/Lapin.Engine.Tests/RoofEdgeHatchTests.cs
+index 48dfea7..3e88482 100644
+--- a/engine/tests/Lapin.Engine.Tests/RoofEdgeHatchTests.cs
++++ b/engine/tests/Lapin.Engine.Tests/RoofEdgeHatchTests.cs
+@@ -73,6 +73,56 @@ public class RoofEdgeHatchTests
+         Assert.Equal((4, 2), Count(panel));
+     }
+ 
++    /// <summary>
++    /// A half cone's tiling layer, <paramref name="t"/> thick, over a curve of radius <paramref name="r"/> laid in
++    /// <paramref name="n"/> flats: each flat a long thin triangle from the eave to the apex, its eave plumb, its two ends cut
++    /// upright through the apex.
++    /// </summary>
++    static Solid HalfCone(double r, double pitch, double t, int n)
++    {
++        var a = pitch * Math.PI / 180;
++        double h = r * Math.Tan(a), d = t / Math.Cos(a);
++        var v = new List<Vec3> { new(0, 0, h), new(0, 0, h - d) };  // the apex, outside and in
++        for (var k = 0; k <= n; k++)
++        {
++            var th = -Math.PI / 2 + Math.PI * k / n;
++            v.Add(new(r * Math.Cos(th), r * Math.Sin(th), 0));
++            v.Add(new(r * Math.Cos(th), r * Math.Sin(th), -d));
++        }
++        int O(int k) => 2 + 2 * k;
++        int I(int k) => 3 + 2 * k;
++        var faces = new List<int[]>();
++        for (var k = 0; k < n; k++)
++        {
++            faces.Add([0, O(k), O(k + 1)]);
++            faces.Add([1, I(k + 1), I(k)]);
++            faces.Add([O(k), I(k), I(k + 1), O(k + 1)]);
++        }
++        faces.Add([0, 1, I(0), O(0)]);
++        faces.Add([0, O(n), I(n), 1]);
++        Vec3 Normal(int[] f)
++        {
++            var s = new Vec3(0, 0, 0);
++            for (var i = 0; i < f.Length; i++) s += Vec3.Cross(v[f[i]], v[f[(i + 1) % f.Length]]);
++            return s.Normalized();
++        }
++        return new Solid([.. v], [.. faces.Select(f => new Face(f, [], Normal(f)))]);
++    }
++
++    [Theory]
++    [InlineData(3.0, 35)]
++    [InlineData(0.6, 45)]
++    [InlineData(6.0, 22.5)]
++    public void A_cone_laid_in_flats_hatches_its_slopes_and_none_of_its_edges(double r, double pitch)
++    {
++        // Lapin's chord rule for the curve: a flat a few centimetres wide at the eave and none at the apex is still the cone's
++        // surface; the eave strips and the two upright ends are its edges.
++        var step = Math.Clamp(2 * Math.Acos(1 - 0.001 / r), Math.PI / 360, Math.PI / 12);
++        var n = (int)Math.Ceiling(Math.PI / step - 1e-9);
++        Assert.Equal((n + 2, 2 * n), Count(HalfCone(r, pitch, 0.07, n)));
++        Assert.Equal((2 * n + 4, 2 * n), Count(Triangulated(HalfCone(r, pitch, 0.07, n))));
++    }
++
+     [Fact]
+     public void A_small_half_hip_slope_is_a_surface_however_small()
+     {
+-- 
+2.43.0
+
