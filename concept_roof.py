@@ -1,4 +1,4 @@
-# lapin: name="Concept Roof", version="0.1.0", requires="scripting"
+# lapin: name="Concept Roof", version="0.6.0", requires="scripting"
 # lapin: tool="Concept Roof", icon="layers", run="concept_roof_tool", tooltip="A layered roof with its own eaves and gable details"
 # SPDX-License-Identifier: MIT
 """Concept Roof: a layered roof for Lapin with its own eaves and gable details.
@@ -5737,13 +5737,13 @@ class Wizard:
         self.root.destroy()
 
     def autopilot_next(self) -> None:
-        """For the tests: show every step in turn (a screenshot of each when asked), then press Apply or Cancel."""
+        """For the tests: show every step in turn (the test's own `shot` called at each, when it gives one), then press
+        Apply or Cancel."""
         pilot = self.autopilot
         shot = pilot.get("shot")
-        if shot:
-            import subprocess
+        if callable(shot):
             self.root.update()
-            subprocess.run(shot + [pilot["dir"] + f"/step-{pilot.setdefault('n', 0) + 1}-{self.st.get('theme', 'graphite')}.png"], check=False)
+            shot(pilot["dir"] + f"/step-{pilot.setdefault('n', 0) + 1}-{self.st.get('theme', 'graphite')}.png")
         pilot["n"] = pilot.get("n", 0) + 1
         todo = pilot.setdefault("todo", list(pilot.get("script") or [("go", k) for k in range(1, len(STEPS))]))
         if not todo:
