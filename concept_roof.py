@@ -67,7 +67,11 @@ OWN_MATERIALS = {
     # The ridge and hip tiles: no hatch in elevation (the roof's tiling pattern would run across the half-round tiles),
     # made in the colour of the roof's top layer
     "Ridge tile": {"color": "#b0563d", "graphics": {"elevation": {"hatch": None, "fill": None}}},
+    # The tiles, terracotta. Lapin makes a material a roof's layers name in its fallback grey (it has no colour for
+    # "tile"), so a project's second roof came out grey: made here first, and that grey put right (regrey).
+    "Clay tile": {"color": "#b0563d", "graphics": {}, "regrey": True},
 }
+LAPIN_GREY = "#c9ced6"  # the colour Lapin gives a material it has no colour for
 RIDGE_MATERIAL = "Ridge tile"
 DEFAULT_RIDGE = {  # half-round tiles along every ridge and hip, on the top layer
     "on": True, "fixing": "dry",  # "dry": on a ridge batten; "mortar": bedded
@@ -3271,6 +3275,54 @@ def ridge_runs(st: dict) -> list[dict]:
             if met((a, b)[foot]):  # its low end is where other lines meet (a hip Lapin split at a junction): no foot
                 foot = None
         runs.append({"kind": line["kind"], "a": ends[0], "b": ends[1], "slopes": line["slopes"], "foot": foot, "verge": verge})
+    return _join_split_ridges(plan, runs, lines)
+
+
+def _join_split_ridges(plan: dict, runs: list[dict], lines: dict) -> list[dict]:
+    """One ridge where Lapin splits it for nothing: two ridge runs end to end in a line, where no other ridge or hip
+    ends, between slopes that lie in the same planes. Lapin's outline can carry a crease across one slope (where a T's
+    short leg meets the main roof, from the leg's ridge up to the main one), which splits the slope in two and the ridge
+    over it; the ridge tiles then had a joint there for no reason."""
+    def key(p):
+        return tuple(round(c, 6) for c in p)
+    ends: dict = {}
+    for line in lines.values():
+        for p in (line["a"], line["b"]):
+            ends[key(p)] = ends.get(key(p), 0) + 1
+
+    def same_plane(s, t) -> bool:
+        if s is t:
+            return True
+        (zs, _), (zt, _) = _top_plane(plan, s), _top_plane(plan, t)
+        return all(abs(zs(p) - zt(p)) < 1e-6 for p in ((0.0, 0.0), (1.0, 0.0), (0.0, 1.0)))
+
+    def joinable(r, q):
+        if r["kind"] != "ridge" or q["kind"] != "ridge" or r.get("verge") or q.get("verge"):
+            return None
+        for ra, rb in ((r["a"], r["b"]), (r["b"], r["a"])):
+            for qa, qb in ((q["a"], q["b"]), (q["b"], q["a"])):
+                if math.dist(rb, qa) > 1e-6 or ends.get(key(rb), 0) != 2:
+                    continue
+                d1, d2 = _unit((rb[0] - ra[0], rb[1] - ra[1])), _unit((qb[0] - qa[0], qb[1] - qa[1]))
+                if abs(d1[0] * d2[1] - d1[1] * d2[0]) > 1e-6 or d1[0] * d2[0] + d1[1] * d2[1] < 0:
+                    continue
+                # each slope of the one in the same plane as a slope of the other
+                if all(any(same_plane(s, t) for t in q["slopes"]) for s in r["slopes"]):
+                    return ra, qb
+        return None
+
+    joined = True
+    while joined:
+        joined = False
+        for i in range(len(runs)):
+            for j in range(len(runs)):
+                if i != j and (span := joinable(runs[i], runs[j])):
+                    runs[i] = dict(runs[i], a=span[0], b=span[1], foot=None)
+                    del runs[j]
+                    joined = True
+                    break
+            if joined:
+                break
     return runs
 
 
@@ -4544,8 +4596,13 @@ def own_materials(st: dict, snap: dict) -> bool:
             if name == RIDGE_MATERIAL:  # the ridge in the roof's own colour
                 color = colors.get(st["layers"][-1].get("material") or "") or color
             created = plain(lapin.material.create(name=name, color=color))
+            colors[name] = color
             if spec["graphics"]:
                 lapin.material.update(id=created["id"] if isinstance(created, dict) else created, **spec["graphics"])
+            changed = True
+        elif spec.get("regrey") and (colors.get(name) or "").lower() == LAPIN_GREY:
+            lapin.material.update(id=have[name], color=spec["color"])
+            colors[name] = spec["color"]  # the ridge, made after, in the tiles' colour
             changed = True
         elif spec["graphics"] and not any(kind in plain(lapin.model[have[name]].attrs) for kind in spec["graphics"]):
             lapin.material.update(id=have[name], **spec["graphics"])

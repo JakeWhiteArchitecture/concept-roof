@@ -128,6 +128,16 @@ WALL_PLANS = {
     # an L whose wing ends in a half round, its walls running on into it along its tangent
     "L-round-end": [((0, 6), (6, 6), 0), ((6, 6), (6, 0), 0), ((6, 0), (12, 0), -3.0), ((12, 0), (12, 12), 0),
                     ((12, 12), (0, 12), 0), ((0, 12), (0, 6), 0)],
+    # an L whose wing's inner wall steps out 1 m for the 4 m nearest the inside corner: a wider stretch, a higher ridge,
+    # a hip down to the stagger and a valley at it
+    "L-stagger": straight([(0, 6), (5, 6), (5, 2), (6, 2), (6, 0), (12, 0), (12, 12), (0, 12)]),
+    # Ts whose leg is shorter than the bar's arms: 4 wide and 3 long (Lapin's outline creases the bar's slope from the
+    # leg's ridge up to the main one: the main ridge stays one), and 6 wide but 2 long (shorter than half its width)
+    "T-short-leg": straight([(0, 0), (8, 0), (8, -3), (12, -3), (12, 0), (20, 0), (20, 6), (0, 6)]),
+    "T-short-wide-leg": straight([(0, 0), (7, 0), (7, -2), (13, -2), (13, 0), (20, 0), (20, 6), (0, 6)]),
+    # three or more wings: a cross with short arms, and an E whose middle leg is shorter than the outer two
+    "cross": straight([(0, 0), (8, 0), (8, -3), (12, -3), (12, 0), (20, 0), (20, 6), (12, 6), (12, 9), (8, 9), (8, 6), (0, 6)]),
+    "E": straight([(0, 0), (5, 0), (5, 6), (9.5, 6), (9.5, 3), (14.5, 3), (14.5, 6), (19, 6), (19, 0), (24, 0), (24, 12), (0, 12)]),
     # an L with its inside corner rounded: a concave quarter circle (radius 3) between the two walls
     "L-round-inside": [((0, 6), (3, 6), 0), ((3, 6), (6, 3), -quarter(3)), ((6, 3), (6, 0), 0), ((6, 0), (12, 0), 0),
                        ((12, 0), (12, 12), 0), ((12, 12), (0, 12), 0), ((0, 12), (0, 6), 0)],

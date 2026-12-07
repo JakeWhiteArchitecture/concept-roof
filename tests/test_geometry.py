@@ -904,7 +904,7 @@ class Plans(unittest.TestCase):
     def test_slopes_are_read_from_lapins_ridges_hips_and_valleys(self):
         self.assertEqual({name: len(plan_settings(name)["slopes"]) for name in PLANS},
                          {"L": 4, "L-gables": 4, "L-narrow-wing": 5, "T": 6, "U": 6, "Z": 6, "pentagon": 5,
-                          "hexagon": 6, "circle": 24, "thin-wing": 7, "octagon": 8})
+                          "hexagon": 6, "circle": 24, "thin-wing": 7, "octagon": 8, "T-short-leg": 7})
 
     def test_each_line_is_named_from_the_slopes_either_side_not_from_lapins_preview(self):
         """Lapin's preview calls the hexagon's and the circle's hips verges where many meet, the thin wing's ridge a
@@ -928,6 +928,17 @@ class Plans(unittest.TestCase):
                 for part in cr.roof_parts(st) + cr.ridge_parts(st):
                     self.assertEqual(lapin_open_edges(cr.weld(part["faces"])), 0, (name, fixing, part["name"]))
         self.assertEqual(len(cr.ridge_runs(cr.as_plan(plan_settings("hexagon")))), 6)  # a hip tile up each hip
+
+    def test_a_ridge_lapins_outline_creases_is_one_run(self):
+        """On a T whose leg is shorter than its arms, Lapin's outline runs a crease from the leg's ridge up to the main
+        ridge: the bar's front slope either side is one plane, but the main ridge comes in two runs, meeting there, and
+        their tiles showed a seam. Two runs end to end on one line, where nothing else meets them and their slopes are
+        the same planes, are one ridge."""
+        runs = [r for r in cr.ridge_runs(plan_settings("T-short-leg", walls=True)) if r["kind"] == "ridge"]
+        self.assertEqual(sorted((tuple(r["a"]), tuple(r["b"])) for r in runs), [((3.0, 3.0), (17.0, 3.0)), ((10.0, -1.0), (10.0, 2.0))])
+        st = plan_settings("T-short-leg", walls=True)
+        for part in cr.ridge_parts(st):
+            self.assertEqual(lapin_open_edges(cr.weld(part["faces"])), 0, part["name"])
 
     def test_where_many_hips_meet_no_ridge_part_has_corners_a_hair_apart(self):
         """At a circle's middle, 32 hips meet: their battens' ends put corners micrometres apart, which Lapin, keeping
