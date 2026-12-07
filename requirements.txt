@@ -1,4 +1,3 @@
 # Concept Roof needs Solid Operations to fit walls to the roof (pinned to a commit: release tags could not be pushed).
-solid-operations @ git+https://github.com/JakeWhiteArchitecture/solid-operations@7a6a726282fa249723064e6282021786208be828
-# The finial on a cone's apex is turned with manifold3d (it brings numpy). Without it the roof is made with no finial.
-manifold3d>=3.5
+# It brings manifold3d (and numpy), which also turns the finial on a cone's apex; without it, the roof has no finial.
+solid-operations @ git+https://github.com/JakeWhiteArchitecture/solid-operations@af37816c9a165cd0b8373b1854380a3a1444b5bd
